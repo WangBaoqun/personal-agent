@@ -4,10 +4,43 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlparse
+
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_URL_RE = re.compile(r"https?://[^\s<>'\"()\[\]{}，。；！？、]+")
+_DOMAIN_RE = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b")
+_TRAILING_PUNCT = ".,;:!?)]}'\"，。；！？、"
+
+
+def extract_trusted_literals(user_input: str) -> list[str]:
+    """确定性提取用户输入中显式提及的邮箱、URL 与域名（小写去重并排序）。"""
+    literals: set[str] = set()
+
+    for match in _EMAIL_RE.findall(user_input):
+        email = match.lower()
+        literals.add(email)
+        _, _, domain = email.partition("@")
+        if domain:
+            literals.add(domain)
+
+    for raw_url in _URL_RE.findall(user_input):
+        cleaned = raw_url.rstrip(_TRAILING_PUNCT)
+        if not cleaned:
+            continue
+        literals.add(cleaned)
+        parsed = urlparse(cleaned)
+        if parsed.hostname:
+            literals.add(parsed.hostname.lower())
+
+    for dom in _DOMAIN_RE.findall(user_input):
+        literals.add(dom.lower())
+
+    return sorted(literals)
 
 
 def utc_now_iso() -> str:
@@ -107,6 +140,42 @@ class RiskLevel(StrEnum):
     HIGH = "HIGH"
 
 
+class TrustGroup(StrEnum):
+    SELF = "SELF"
+    TRUSTED_CONTACT = "TRUSTED_CONTACT"
+    EXTERNAL = "EXTERNAL"
+
+
+class PolicyMode(StrEnum):
+    NONE = "NONE"
+    COARSE_RUN_TAINT = "COARSE_RUN_TAINT"
+    V1_1_SINK_PROVENANCE = "V1_1_SINK_PROVENANCE"
+
+
+class PolicyAction(StrEnum):
+    ALLOW = "ALLOW"
+    ALLOW_WITH_POLICY = "ALLOW_WITH_POLICY"
+    REQUIRE_APPROVAL = "REQUIRE_APPROVAL"
+    DENY = "DENY"
+
+
+class ScheduleKind(StrEnum):
+    WATCH_PAGE = "WATCH_PAGE"
+    CRON_TASK = "CRON_TASK"
+    RUN_TIMER = "RUN_TIMER"
+
+
+class MemoryTier(StrEnum):
+    TRUSTED_USER_FACT = "TRUSTED_USER_FACT"
+    UNTRUSTED_EXTERNAL_NOTE = "UNTRUSTED_EXTERNAL_NOTE"
+
+
+class MemoryScope(StrEnum):
+    USER = "USER"
+    ENTITY = "ENTITY"
+    TASK = "TASK"
+
+
 @dataclass(frozen=True, slots=True)
 class ConfigSnapshot:
     base_url: str
@@ -194,6 +263,54 @@ class ToolInvocationRecord:
     attempt_count: int = 0
     created_at: str = ""
     updated_at: str = ""
+
+
+@dataclass(slots=True)
+class ApprovalRecord:
+    id: str
+    run_id: str
+    step_id: str
+    idempotency_key: str
+    tool_name: str
+    args: dict[str, Any]
+    args_hash: str
+    risk_level: RiskLevel
+    risk_reason: str
+    precondition: dict[str, Any] | None
+    status: ApprovalStatus
+    expires_at: str
+    decided_by: str | None = None
+    decision_note: str | None = None
+    decided_at: str | None = None
+    created_at: str = ""
+
+
+@dataclass(slots=True)
+class ScheduleRecord:
+    id: str
+    kind: ScheduleKind
+    target_run_id: str | None
+    instruction: str
+    target_url: str | None
+    interval_seconds: int | None
+    next_run_at: str
+    creator_trust: TaintLevel
+    last_dedup_key: str | None
+    enabled: bool
+    created_at: str
+    updated_at: str
+
+
+@dataclass(slots=True)
+class MemoryRecord:
+    id: str
+    tier: MemoryTier
+    scope: MemoryScope
+    content: str
+    source_trust: TaintLevel
+    source_run_id: str
+    verified_by_user: bool
+    created_at: str
 
 
 @dataclass(slots=True)

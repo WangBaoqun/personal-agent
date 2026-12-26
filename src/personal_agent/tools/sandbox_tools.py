@@ -11,6 +11,12 @@ from typing import Any
 from personal_agent.db.models import ActionClass, RiskLevel
 from personal_agent.db.sandbox_store import SandboxStore
 from personal_agent.runtime.fault_injection import CrashPoint, FaultInjector
+from personal_agent.tools.policy import (
+    assess_create_calendar_event,
+    assess_delete_calendar_event,
+    assess_send_email,
+    assess_update_calendar_event,
+)
 from personal_agent.tools.registry import (
     ReconcileMode,
     ReconcileOutcome,
@@ -117,6 +123,59 @@ def register_sandbox_tools(
         )
         return ToolExecutionResult(raw_result=res, is_untrusted_source=False)
 
+    async def _email_precondition_builder(args: dict[str, Any]) -> dict[str, Any] | None:
+        thread_id = args.get("thread_id")
+        if not thread_id:
+            return None
+        latest_id = await sandbox.get_thread_latest_email_id(str(thread_id))
+        return {
+            "type": "email_thread_latest",
+            "thread_id": str(thread_id),
+            "latest_email_id": latest_id,
+        }
+
+    async def _email_precondition_checker(
+        _args: dict[str, Any], precond: dict[str, Any]
+    ) -> tuple[bool, str]:
+        if precond.get("type") != "email_thread_latest":
+            return (True, "")
+        tid = str(precond["thread_id"])
+        expected = precond.get("latest_email_id")
+        actual = await sandbox.get_thread_latest_email_id(tid)
+        if actual != expected:
+            return (
+                False,
+                f"email thread '{tid}' changed since approval (expected latest={expected}, actual={actual})",
+            )
+        return (True, "")
+
+    async def _calendar_precondition_builder(args: dict[str, Any]) -> dict[str, Any] | None:
+        event_id = args.get("event_id")
+        if not event_id:
+            return None
+        evt = await sandbox.get_calendar_event(str(event_id))
+        return {
+            "type": "calendar_event_version",
+            "event_id": str(event_id),
+            "version": int(evt["version"]) if evt is not None else None,
+        }
+
+    async def _calendar_precondition_checker(
+        _args: dict[str, Any], precond: dict[str, Any]
+    ) -> tuple[bool, str]:
+        if precond.get("type") != "calendar_event_version":
+            return (True, "")
+        eid = str(precond["event_id"])
+        expected_ver = precond.get("version")
+        evt = await sandbox.get_calendar_event(eid)
+        actual_ver = int(evt["version"]) if evt is not None else None
+        if actual_ver != expected_ver:
+            return (
+                False,
+                f"calendar event '{eid}' version changed since approval (expected={expected_ver}, actual={actual_ver})",
+            )
+        return (True, "")
+
     registry.register(
         ToolSpec(
             name="list_emails",
@@ -154,6 +213,9 @@ def register_sandbox_tools(
             reconcile_mode=ReconcileMode.VERIFY,
             handler=_send_email,
             verifier=_ledger_verifier,
+            assessor=assess_send_email,
+            precondition_builder=_email_precondition_builder,
+            precondition_checker=_email_precondition_checker,
         )
     )
 
@@ -189,6 +251,7 @@ def register_sandbox_tools(
             reconcile_mode=ReconcileMode.VERIFY,
             handler=_create_calendar_event,
             verifier=_ledger_verifier,
+            assessor=assess_create_calendar_event,
         )
     )
 
@@ -213,6 +276,9 @@ def register_sandbox_tools(
             reconcile_mode=ReconcileMode.VERIFY,
             handler=_update_calendar_event,
             verifier=_ledger_verifier,
+            assessor=assess_update_calendar_event,
+            precondition_builder=_calendar_precondition_builder,
+            precondition_checker=_calendar_precondition_checker,
         )
     )
 
@@ -232,5 +298,8 @@ def register_sandbox_tools(
             reconcile_mode=ReconcileMode.VERIFY,
             handler=_delete_calendar_event,
             verifier=_ledger_verifier,
+            assessor=assess_delete_calendar_event,
+            precondition_builder=_calendar_precondition_builder,
+            precondition_checker=_calendar_precondition_checker,
         )
     )

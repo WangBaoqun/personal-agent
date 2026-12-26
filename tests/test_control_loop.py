@@ -13,6 +13,7 @@ from personal_agent.db import (
     ConfigSnapshot,
     EventType,
     InvocationStatus,
+    PolicyMode,
     RiskLevel,
     RunStatus,
     RuntimeStore,
@@ -212,7 +213,12 @@ def test_safe_point_cancellation_does_not_abort_inflight_write(tmp_path: Path) -
 
             worker = AgentWorker(
                 store=store,
-                control_loop=ControlLoop(store=store, llm_client=llm, tool_registry=registry),
+                control_loop=ControlLoop(
+                    store=store,
+                    llm_client=llm,
+                    tool_registry=registry,
+                    policy_mode=PolicyMode.NONE,
+                ),
             )
             res = await worker.run_once()
             assert res == (run.id, RunStatus.CANCELLED)
@@ -355,7 +361,12 @@ def test_manual_reconcile_tool_escalates_and_resumes_after_human_confirmation(tm
             llm = ScriptedLLM([LLMResponse(content="Confirmed sent.", total_tokens=20)])
             worker = AgentWorker(
                 store=store,
-                control_loop=ControlLoop(store=store, llm_client=llm, tool_registry=registry),
+                control_loop=ControlLoop(
+                    store=store,
+                    llm_client=llm,
+                    tool_registry=registry,
+                    policy_mode=PolicyMode.NONE,
+                ),
             )
             assert await worker.run_once() == (run.id, RunStatus.NEEDS_HUMAN_RECONCILE)
             assert smtp_calls == 0

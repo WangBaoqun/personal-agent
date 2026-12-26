@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from html import unescape
 from typing import Any
 
-from personal_agent.db.models import ActionClass, RiskLevel, canonical_json, sha256_hex
+from personal_agent.db.models import ActionClass, RiskLevel, RunRecord, canonical_json, sha256_hex
+from personal_agent.tools.policy import PolicyContext, RiskAssessment
+
+CURRENT_RUN_CONTEXT: ContextVar[RunRecord | None] = ContextVar(
+    "CURRENT_RUN_CONTEXT",
+    default=None,
+)
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"[ \t]+")
@@ -36,13 +43,26 @@ class ReconcileResult:
 
 
 @dataclass(frozen=True, slots=True)
+class TimerSuspendRequest:
+    """由 set_timer 返回给 ToolMiddleware 的原子挂起请求。"""
+
+    wake_at: str
+    instruction: str
+    on_committed: Callable[[], None] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ToolExecutionResult:
     raw_result: dict[str, Any]
     is_untrusted_source: bool = False
+    timer_suspend: TimerSuspendRequest | None = None
 
 
 ToolHandler = Callable[[dict[str, Any], str], Awaitable[ToolExecutionResult]]
 ToolVerifier = Callable[[str], Awaitable[ReconcileResult]]
+RiskAssessor = Callable[[dict[str, Any], PolicyContext], RiskAssessment]
+PreconditionBuilder = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
+PreconditionChecker = Callable[[dict[str, Any], dict[str, Any]], Awaitable[tuple[bool, str]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +76,9 @@ class ToolSpec:
     handler: ToolHandler
     verifier: ToolVerifier | None = None
     is_untrusted_source: bool = False
+    assessor: RiskAssessor | None = None
+    precondition_builder: PreconditionBuilder | None = None
+    precondition_checker: PreconditionChecker | None = None
 
     def to_openai_tool(self) -> dict[str, Any]:
         return {

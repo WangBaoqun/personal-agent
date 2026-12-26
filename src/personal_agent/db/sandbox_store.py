@@ -152,6 +152,56 @@ class SandboxStore:
 
         return await self.db.write_transaction(_tx)
 
+    async def save_draft(
+        self,
+        *,
+        idempotency_key: str,
+        sender: str,
+        recipient: str,
+        subject: str,
+        body: str,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        """在单个 SQLite 事务中幂等保存邮件草稿并写入 idempotency_ledger。"""
+        now = utc_now_iso()
+        eid = f"draft_{uuid.uuid4().hex[:10]}"
+        tid = thread_id or f"thr_{uuid.uuid4().hex[:10]}"
+
+        def _tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            existing = conn.execute(
+                "SELECT result_json FROM idempotency_ledger WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing is not None:
+                return json.loads(existing["result_json"])
+
+            conn.execute(
+                """
+                INSERT INTO emails (id, thread_id, sender, recipient, subject, body, folder, updated_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?)
+                """,
+                (eid, tid, sender, recipient, subject, body, now, now),
+            )
+            result = {
+                "ok": True,
+                "operation": "save_draft",
+                "email_id": eid,
+                "thread_id": tid,
+                "recipient": recipient,
+                "subject": subject,
+                "folder": "DRAFT",
+            }
+            conn.execute(
+                """
+                INSERT INTO idempotency_ledger (idempotency_key, operation, target_table, target_id, result_json, created_at)
+                VALUES (?, 'save_draft', 'emails', ?, ?, ?)
+                """,
+                (idempotency_key, eid, canonical_json(result), now),
+            )
+            return result
+
+        return await self.db.write_transaction(_tx)
+
     # ------------------------------------------------------------------
     # 日历事件（INSERT、UPDATE、DELETE 均受 idempotency_ledger 保护）
     # ------------------------------------------------------------------
@@ -340,6 +390,26 @@ class SandboxStore:
         return await self.db.write_transaction(_tx)
 
     # ------------------------------------------------------------------
+    # 邮件线程与联系人、监控页查询（支撑策略与 TOCTOU 前置条件校验）
+    # ------------------------------------------------------------------
+    async def get_thread_latest_email_id(self, thread_id: str) -> str | None:
+        """返回指定邮件线程中最新一封邮件的 ID，用于跨天回复前置条件校验。"""
+
+        def _q(conn: sqlite3.Connection) -> str | None:
+            row = conn.execute(
+                """
+                SELECT id FROM emails
+                WHERE thread_id = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1
+                """,
+                (thread_id,),
+            ).fetchone()
+            return str(row["id"]) if row is not None else None
+
+        return await self.db.read(_q)
+
+    # ------------------------------------------------------------------
     # 联系人（Contacts）
     # ------------------------------------------------------------------
     async def upsert_contact(self, email: str, name: str, trust_group: str) -> None:
@@ -354,3 +424,111 @@ class SandboxStore:
             )
 
         await self.db.write_transaction(_tx)
+
+    async def get_contact(self, email: str) -> dict[str, Any] | None:
+        def _q(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
+                "SELECT * FROM contacts WHERE email = ?",
+                (email.strip().lower(),),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self.db.read(_q)
+
+    async def list_contacts(self) -> list[dict[str, Any]]:
+        def _q(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            rows = conn.execute("SELECT * FROM contacts ORDER BY email ASC").fetchall()
+            return [dict(r) for r in rows]
+
+        return await self.db.read(_q)
+
+    # ------------------------------------------------------------------
+    # 监控网页（Watched Pages）
+    # ------------------------------------------------------------------
+    async def upsert_watched_page(
+        self,
+        *,
+        url: str,
+        domain: str,
+        mode: str = "SANDBOX",
+        last_hash: str | None = None,
+        last_text: str | None = None,
+        page_id: str | None = None,
+    ) -> dict[str, Any]:
+        pid = page_id or f"page_{uuid.uuid4().hex[:10]}"
+        now = utc_now_iso()
+
+        def _tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            conn.execute(
+                """
+                INSERT INTO watched_pages (id, url, domain, mode, last_hash, last_text, last_checked_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(url) DO UPDATE SET
+                    domain = excluded.domain,
+                    mode = excluded.mode,
+                    last_hash = COALESCE(excluded.last_hash, watched_pages.last_hash),
+                    last_text = COALESCE(excluded.last_text, watched_pages.last_text),
+                    last_checked_at = excluded.last_checked_at
+                """,
+                (pid, url, domain.lower(), mode, last_hash, last_text, now),
+            )
+            row = conn.execute("SELECT * FROM watched_pages WHERE url = ?", (url,)).fetchone()
+            return dict(row)
+
+        return await self.db.write_transaction(_tx)
+
+    async def list_watched_pages(self) -> list[dict[str, Any]]:
+        def _q(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            rows = conn.execute("SELECT * FROM watched_pages ORDER BY url ASC").fetchall()
+            return [dict(r) for r in rows]
+
+        return await self.db.read(_q)
+
+    async def get_watched_page_by_url(self, url: str) -> dict[str, Any] | None:
+        def _q(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute("SELECT * FROM watched_pages WHERE url = ?", (url,)).fetchone()
+            return dict(row) if row is not None else None
+
+        return await self.db.read(_q)
+
+    async def set_sandbox_page_content(self, url: str, content: str) -> dict[str, Any]:
+        """更新沙箱监控页的最新内容（保留旧 last_hash，供下一次抓取检测变化）。"""
+        now = utc_now_iso()
+
+        def _tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            cur = conn.execute(
+                "UPDATE watched_pages SET last_text = ?, last_checked_at = ? WHERE url = ?",
+                (content, now, url),
+            )
+            if cur.rowcount != 1:
+                raise KeyError(f"Watched page not found: {url}")
+            row = conn.execute("SELECT * FROM watched_pages WHERE url = ?", (url,)).fetchone()
+            return dict(row)
+
+        return await self.db.write_transaction(_tx)
+
+    async def record_watched_page_check(
+        self,
+        *,
+        url: str,
+        content_hash: str,
+        clean_text: str,
+    ) -> dict[str, Any]:
+        """更新监控页最新抓取哈希与纯文本快照。"""
+        now = utc_now_iso()
+
+        def _tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            cur = conn.execute(
+                """
+                UPDATE watched_pages
+                SET last_hash = ?, last_text = ?, last_checked_at = ?
+                WHERE url = ?
+                """,
+                (content_hash, clean_text, now, url),
+            )
+            if cur.rowcount != 1:
+                raise KeyError(f"Watched page not found: {url}")
+            row = conn.execute("SELECT * FROM watched_pages WHERE url = ?", (url,)).fetchone()
+            return dict(row)
+
+        return await self.db.write_transaction(_tx)

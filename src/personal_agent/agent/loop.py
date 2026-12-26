@@ -8,25 +8,14 @@ from typing import Any
 from personal_agent.agent.llm_client import LLMClient
 from personal_agent.agent.state import (
     DEFAULT_SYSTEM_PROMPT,
-    TERMINAL_INVOCATION_STATUSES,
     RunState,
     rebuild_run_state,
 )
-from personal_agent.db.models import (
-    ActionClass,
-    InvocationStatus,
-    RiskLevel,
-    RunStatus,
-    make_step_id,
-)
+from personal_agent.db.models import PolicyMode, RunStatus
 from personal_agent.db.runtime_store import RuntimeStore
-from personal_agent.runtime.fault_injection import CrashPoint, FaultInjector, LeaseLostError
-from personal_agent.tools.registry import (
-    ReconcileMode,
-    ReconcileOutcome,
-    ToolRegistry,
-    sanitize_and_truncate,
-)
+from personal_agent.runtime.fault_injection import FaultInjector, LeaseLostError
+from personal_agent.tools.middleware import PolicyDataProvider, ToolMiddleware
+from personal_agent.tools.registry import ToolRegistry
 
 
 class LeaseHeartbeat:
@@ -89,11 +78,16 @@ class ControlLoop:
         store: RuntimeStore,
         llm_client: LLMClient,
         tool_registry: ToolRegistry,
+        middleware: ToolMiddleware | None = None,
+        policy_mode: PolicyMode = PolicyMode.V1_1_SINK_PROVENANCE,
+        policy_data_provider: PolicyDataProvider | None = None,
+        allowed_domains: frozenset[str] | set[str] = frozenset(),
         fault_injector: FaultInjector | None = None,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         lease_ttl_seconds: float = 30.0,
         heartbeat_interval_seconds: float = 10.0,
         tool_output_max_chars: int = 4000,
+        approval_ttl_seconds: float = 86400.0,
     ) -> None:
         self.store = store
         self.llm_client = llm_client
@@ -103,6 +97,16 @@ class ControlLoop:
         self.lease_ttl_seconds = lease_ttl_seconds
         self.heartbeat_interval_seconds = heartbeat_interval_seconds
         self.tool_output_max_chars = tool_output_max_chars
+        self.middleware = middleware or ToolMiddleware(
+            store=store,
+            tool_registry=tool_registry,
+            policy_mode=policy_mode,
+            policy_data_provider=policy_data_provider,
+            allowed_domains=allowed_domains,
+            fault_injector=self.fault_injector,
+            tool_output_max_chars=tool_output_max_chars,
+            approval_ttl_seconds=approval_ttl_seconds,
+        )
 
     async def execute_run(self, run_id: str, worker_id: str) -> RunStatus:
         """驱动已认领的 Run 执行，直到进入终态、挂起或丢失租约。"""
@@ -175,7 +179,7 @@ class ControlLoop:
         state: RunState,
         hb: LeaseHeartbeat,
     ) -> RunStatus | None:
-        """执行或对账当前轮次中的所有待处理工具调用。
+        """通过 ToolMiddleware 顺序分发当前轮次中的所有待处理工具调用。
 
         若 Run 必须立即停止或挂起，返回对应的 RunStatus；否则返回 None 继续循环。
         """
@@ -186,121 +190,16 @@ class ControlLoop:
             if hb.lost:
                 raise LeaseLostError(f"Lost lease while processing {state.run.id}")
 
-            # 在并行批次的工具调用之间重新检查安全点取消标记。
+            # 在并行批次的工具调用之间重新检查安全点取消标记，并同步最新 Run 状态。
             fresh_run = await self.store.get_run(state.run.id)
-            if fresh_run is not None and fresh_run.cancel_requested:
-                await self.store.mark_run_cancelled(state.run.id)
-                return RunStatus.CANCELLED
+            if fresh_run is not None:
+                state.run = fresh_run
+                if fresh_run.cancel_requested:
+                    await self.store.mark_run_cancelled(state.run.id)
+                    return RunStatus.CANCELLED
 
-            step_id = make_step_id(turn_index, tc.id)
-            inv = state.invocations_by_step.get(step_id)
-
-            if inv is not None and inv.status in TERMINAL_INVOCATION_STATUSES:
-                continue
-
-            spec = self.tool_registry.get(tc.name)
-            if spec is None:
-                if inv is None:
-                    inv = await self.store.start_tool_invocation(
-                        run_id=state.run.id,
-                        turn_index=turn_index,
-                        tool_call_id=tc.id,
-                        tool_name=tc.name,
-                        args=tc.arguments,
-                        action_class=ActionClass.READ_INTERNAL,
-                        risk_level=RiskLevel.LOW,
-                    )
-                await self.store.record_tool_failed(inv, f"Unknown tool: {tc.name}")
-                continue
-
-            # 崩溃恢复路径：前一个 Worker 在记录 STARTED 或 EXECUTING 后异常退出。
-            if inv is not None and inv.status in (
-                InvocationStatus.STARTED,
-                InvocationStatus.EXECUTING,
-            ):
-                if spec.reconcile_mode == ReconcileMode.VERIFY:
-                    assert spec.verifier is not None
-                    rec = await spec.verifier(inv.idempotency_key)
-                    if rec.outcome == ReconcileOutcome.ALREADY_COMMITTED:
-                        raw = rec.result or {}
-                        truncated = sanitize_and_truncate(raw, self.tool_output_max_chars)
-                        await self.store.record_tool_succeeded(
-                            inv,
-                            raw,
-                            truncated,
-                            elevate_taint=spec.is_untrusted_source,
-                            verified=True,
-                        )
-                        continue
-                    if rec.outcome == ReconcileOutcome.UNKNOWN:
-                        await self.store.record_tool_reconcile_unknown(
-                            inv,
-                            rec.reason or f"Verifier returned UNKNOWN for {spec.name}",
-                        )
-                        return RunStatus.NEEDS_HUMAN_RECONCILE
-                    # NOT_EXECUTED -> 继续向下执行，并复用相同的 inv.idempotency_key 重试。
-
-                elif spec.reconcile_mode == ReconcileMode.MANUAL:
-                    if inv.status == InvocationStatus.EXECUTING:
-                        await self.store.record_tool_reconcile_unknown(
-                            inv,
-                            f"Tool '{spec.name}' crashed in EXECUTING state and requires manual verification",
-                        )
-                        return RunStatus.NEEDS_HUMAN_RECONCILE
-                    # status == STARTED（attempt_count == 0）表示外部调用尚未真正发出。
-
-                # ReconcileMode.NONE -> 可安全直接重试。
-
-            elif inv is not None and inv.status == InvocationStatus.UNKNOWN:
-                return RunStatus.NEEDS_HUMAN_RECONCILE
-
-            elif inv is not None and inv.status == InvocationStatus.WAITING_APPROVAL:
-                return RunStatus.WAITING_APPROVAL
-
-            # 首次执行：在产生外部副作用之前先持久化 TOOL_STARTED 与 idempotency_key。
-            if inv is None:
-                self.fault_injector.maybe_crash(
-                    CrashPoint.BEFORE_TOOL_STARTED,
-                    tool_name=spec.name,
-                )
-                inv = await self.store.start_tool_invocation(
-                    run_id=state.run.id,
-                    turn_index=turn_index,
-                    tool_call_id=tc.id,
-                    tool_name=spec.name,
-                    args=tc.arguments,
-                    action_class=spec.action_class,
-                    risk_level=spec.risk_level,
-                )
-                self.fault_injector.maybe_crash(
-                    CrashPoint.AFTER_TOOL_STARTED_BEFORE_EXECUTE,
-                    tool_name=spec.name,
-                )
-
-            # 在事务外调用外部工具前先标记为 EXECUTING（attempt_count += 1）。
-            inv = await self.store.mark_tool_executing(inv.idempotency_key)
-
-            try:
-                exec_result = await spec.handler(inv.args, inv.idempotency_key)
-            except Exception as exc:
-                await self.store.record_tool_failed(inv, f"{type(exc).__name__}: {exc}")
-                continue
-
-            self.fault_injector.maybe_crash(
-                CrashPoint.AFTER_TOOL_RETURN_BEFORE_SUCCEEDED,
-                tool_name=spec.name,
-            )
-
-            truncated = sanitize_and_truncate(
-                exec_result.raw_result,
-                max_chars=self.tool_output_max_chars,
-            )
-            await self.store.record_tool_succeeded(
-                inv,
-                exec_result.raw_result,
-                truncated,
-                elevate_taint=spec.is_untrusted_source or exec_result.is_untrusted_source,
-                verified=False,
-            )
+            branch_status = await self.middleware.handle_tool_call(state, turn_index, tc)
+            if branch_status is not None:
+                return branch_status
 
         return None

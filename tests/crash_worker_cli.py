@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from personal_agent.agent import ControlLoop
 from personal_agent.db import (
     ActionClass,
     ConfigSnapshot,
+    PolicyMode,
     RiskLevel,
     RuntimeStore,
     SandboxStore,
@@ -23,6 +26,8 @@ from personal_agent.tools import (
     ToolExecutionResult,
     ToolRegistry,
     ToolSpec,
+    build_default_mcp_manager,
+    register_mcp_tools,
     register_sandbox_tools,
 )
 
@@ -131,6 +136,8 @@ async def _main() -> int:
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--lease-ttl", type=float, default=0.2)
+    parser.add_argument("--use-mcp", action="store_true")
+    parser.add_argument("--mcp-pid-file", default="")
     args = parser.parse_args()
 
     injector = FaultInjector.from_env()
@@ -138,12 +145,23 @@ async def _main() -> int:
     sb_db = SingleWriterSQLite(args.sandbox_db)
     store = RuntimeStore(rt_db)
     sandbox = SandboxStore(sb_db)
+    mcp_manager = None
     try:
         await store.init_schema()
         await sandbox.init_schema()
 
         registry = ToolRegistry()
-        register_sandbox_tools(registry, sandbox, fault_injector=injector)
+        if args.use_mcp:
+            mcp_manager = build_default_mcp_manager(args.sandbox_db)
+            await mcp_manager.start_all()
+            if args.mcp_pid_file:
+                Path(args.mcp_pid_file).write_text(
+                    json.dumps(mcp_manager.active_pids()),
+                    encoding="utf-8",
+                )
+            register_mcp_tools(registry, mcp_manager, fault_injector=injector)
+        else:
+            register_sandbox_tools(registry, sandbox, fault_injector=injector)
 
         # 为 manual_smtp 崩溃场景注册一个不可逆的 MANUAL 对账工具。
         async def _raw_smtp(tool_args: dict[str, Any], idem_key: str) -> ToolExecutionResult:
@@ -177,6 +195,7 @@ async def _main() -> int:
             store=store,
             llm_client=ScenarioLLM(args.scenario),
             tool_registry=registry,
+            policy_mode=PolicyMode.NONE,
             fault_injector=injector,
             lease_ttl_seconds=args.lease_ttl,
             heartbeat_interval_seconds=max(0.05, args.lease_ttl / 3.0),
@@ -192,6 +211,8 @@ async def _main() -> int:
             return 2
         return 0
     finally:
+        if mcp_manager is not None:
+            await mcp_manager.close_all()
         rt_db.close()
         sb_db.close()
 

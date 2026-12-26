@@ -61,6 +61,18 @@ def fold_run_state(
     latest_turn_tool_calls: list[ToolCallSpec] = []
 
     for ev in events:
+        if ev.event_type == EventType.TIMER_FIRED:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"[TIMER_FIRED] Durable timer '{ev.payload.get('schedule_id')}' "
+                        f"fired at {ev.payload.get('fired_at')}. "
+                        f"Follow-up instruction: {ev.payload.get('instruction', '')}"
+                    ),
+                }
+            )
+            continue
         if ev.event_type != EventType.LLM_RESPONDED:
             continue
         turn_idx = int(ev.payload["turn_index"])
