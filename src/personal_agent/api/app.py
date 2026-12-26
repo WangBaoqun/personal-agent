@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
@@ -75,6 +78,10 @@ class AppRuntime:
         )
 
 
+def _default_web_dir() -> Path:
+    return Path(__file__).resolve().parents[3] / "web"
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -84,6 +91,7 @@ def create_app(
     policy_mode: PolicyMode | None = None,
     fault_injector: FaultInjector | None = None,
     otel_exporter: SpanExporter | None = None,
+    web_dir: Path | None = None,
 ) -> FastAPI:
     """创建配置好完整生命周期与路由的 FastAPI 应用实例。"""
     cfg = settings or Settings.from_env()
@@ -261,4 +269,19 @@ def create_app(
                 raise
 
     app.include_router(build_api_router())
+
+    resolved_web_dir = (web_dir or _default_web_dir()).resolve()
+    index_html = resolved_web_dir / "index.html"
+    if resolved_web_dir.is_dir() and index_html.is_file():
+        app.mount("/static", StaticFiles(directory=str(resolved_web_dir)), name="web-static")
+
+        def _serve_index() -> FileResponse:
+            return FileResponse(
+                str(index_html),
+                headers={"Cache-Control": "no-cache"},
+            )
+
+        app.add_api_route("/", _serve_index, methods=["GET"], include_in_schema=False)
+        app.add_api_route("/approvals", _serve_index, methods=["GET"], include_in_schema=False)
+
     return app

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Personal Agent V1.1 控制台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <strong>Personal Agent V1.1</strong>
+      <span class="brand-sub">Event-Sourced Runtime</span>
+    </div>
+
+    <nav class="nav-tabs" aria-label="主导航">
+      <a href="/" class="nav-tab active" data-route="runs" id="nav-runs">
+        任务与时间线
+      </a>
+      <a href="/approvals" class="nav-tab" data-route="approvals" id="nav-approvals">
+        审批与确认中心
+        <span class="badge badge-danger hidden" id="pending-approval-badge">0</span>
+      </a>
+    </nav>
+
+    <div class="auth-bar" id="auth-bar">
+      <span class="status-pill pill-muted" id="auth-status-pill">未登录</span>
+      <button type="button" class="btn btn-sm btn-ghost hidden" id="logout-btn">退出</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 登录面板（仅在未认证时显示） -->
+    <section class="card auth-card hidden" id="login-section">
+      <h2>本地网关认证</h2>
+      <p class="muted">
+        请输入本地 <code>API_BEARER_TOKEN</code> 换取 <code>HttpOnly; SameSite=Strict</code> 会话与 CSRF 令牌（SSE 原生连接将自动复用安全 Cookie，绝不把令牌暴露在 URL 中）。
+      </p>
+      <form id="login-form" class="inline-form">
+        <input
+          type="password"
+          id="token-input"
+          placeholder="输入 API_BEARER_TOKEN（默认 change-me-local-token）"
+          autocomplete="off"
+          required
+        />
+        <button type="submit" class="btn btn-primary">登录控制台</button>
+      </form>
+      <p class="error-text hidden" id="login-error"></p>
+    </section>
+
+    <!-- 视图 1：任务总览与实时 SSE 时间线 -->
+    <section class="view hidden" id="view-runs">
+      <div class="card composer-card">
+        <div class="card-header">
+          <h2>新建任务（Run）</h2>
+          <div class="actions-inline">
+            <button type="button" class="btn btn-sm btn-secondary" id="trigger-tick-btn">
+              触发一次调度检查 (Tick)
+            </button>
+            <button type="button" class="btn btn-sm btn-ghost" id="refresh-runs-btn">
+              刷新列表
+            </button>
+          </div>
+        </div>
+        <form id="create-run-form" class="composer-form">
+          <textarea
+            id="run-input"
+            rows="2"
+            placeholder="例如：检查 https://updates.example.com/pricing 是否有变化，如有更新请发邮件通知 partner@external.example"
+            required
+          ></textarea>
+          <button type="submit" class="btn btn-primary">提交任务</button>
+        </form>
+        <p class="hint-text hidden" id="composer-feedback"></p>
+      </div>
+
+      <div class="split-layout">
+        <aside class="card runs-list-card">
+          <div class="card-header">
+            <h3>任务列表</h3>
+            <select id="run-status-filter" aria-label="按状态筛选">
+              <option value="">全部状态</option>
+              <option value="PENDING">PENDING</option>
+              <option value="RUNNING">RUNNING</option>
+              <option value="WAITING_APPROVAL">WAITING_APPROVAL</option>
+              <option value="WAITING_TIMER">WAITING_TIMER</option>
+              <option value="NEEDS_HUMAN_RECONCILE">NEEDS_HUMAN_RECONCILE</option>
+              <option value="SUCCEEDED">SUCCEEDED</option>
+              <option value="FAILED">FAILED</option>
+              <option value="CANCELLED">CANCELLED</option>
+            </select>
+          </div>
+          <div id="runs-list" class="runs-list"></div>
+        </aside>
+
+        <section class="card timeline-card">
+          <div class="card-header">
+            <div>
+              <h3 id="timeline-title">实时事件时间线</h3>
+              <div class="meta-row" id="run-meta-row"></div>
+            </div>
+            <div class="actions-inline">
+              <span class="status-pill pill-muted" id="sse-status-pill">SSE 未连接</span>
+              <span class="mono muted" id="sse-cursor-label">seq: 0</span>
+              <button type="button" class="btn btn-sm btn-danger hidden" id="cancel-run-btn">
+                请求安全取消
+              </button>
+            </div>
+          </div>
+
+          <div class="reconcile-banner hidden" id="reconcile-banner"></div>
+
+          <div id="timeline-empty" class="empty-state">
+            请从左侧选择一个任务，或在上方创建新任务以查看实时 SSE 事件流。
+          </div>
+          <ol id="timeline-list" class="timeline-list hidden"></ol>
+        </section>
+      </div>
+    </section>
+
+    <!-- 视图 2：人工审批与外部记忆确认中心 -->
+    <section class="view hidden" id="view-approvals">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>人工审批队列</h2>
+            <p class="muted">
+              高危外发操作已强制挂起，请以<strong>完整原始工具参数</strong>为唯一审批依据，切勿仅凭模型风险说明做决策。
+            </p>
+          </div>
+          <div class="actions-inline">
+            <select id="approval-status-filter" aria-label="审批状态筛选">
+              <option value="PENDING">仅看待审批 (PENDING)</option>
+              <option value="">全部历史记录</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-ghost" id="refresh-approvals-btn">
+              刷新
+            </button>
+          </div>
+        </div>
+        <div id="approvals-list" class="approvals-grid"></div>
+      </div>
+
+      <div class="card memories-card">
+        <div class="card-header">
+          <div>
+            <h3>外部来源记忆人工晋升（Declassification）</h3>
+            <p class="muted">
+              接触外部不可信内容后写入的记忆默认隔离在 <code>UNTRUSTED_EXTERNAL_NOTE</code>；仅经人工核实确认后方可晋升为 <code>TRUSTED_USER_FACT</code>。
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost" id="refresh-memories-btn">
+            刷新记忆
+          </button>
+        </div>
+        <div id="memories-list" class="memories-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
