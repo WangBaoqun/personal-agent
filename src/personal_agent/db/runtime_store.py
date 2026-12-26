@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeVar
 
 from personal_agent.db.models import (
     ActionClass,
@@ -155,6 +157,10 @@ def _row_to_memory(row: sqlite3.Row) -> MemoryRecord:
     )
 
 
+_T = TypeVar("_T")
+_TX_TOUCHED_RUNS = threading.local()
+
+
 def _append_event_in_tx(
     conn: sqlite3.Connection,
     run_id: str,
@@ -188,6 +194,9 @@ def _append_event_in_tx(
             ts,
         ),
     )
+    touched: set[str] | None = getattr(_TX_TOUCHED_RUNS, "runs", None)
+    if touched is not None:
+        touched.add(run_id)
     return next_seq
 
 
@@ -196,6 +205,38 @@ class RuntimeStore:
 
     def __init__(self, db: SingleWriterSQLite) -> None:
         self.db = db
+        self._event_listeners: list[Callable[[str], None]] = []
+
+    def add_event_listener(self, listener: Callable[[str], None]) -> None:
+        """注册事件落盘后的进程内通知回调（接收 run_id）。"""
+        if listener not in self._event_listeners:
+            self._event_listeners.append(listener)
+
+    def remove_event_listener(self, listener: Callable[[str], None]) -> None:
+        if listener in self._event_listeners:
+            self._event_listeners.remove(listener)
+
+    async def _write_tx(self, fn: Callable[[sqlite3.Connection], _T]) -> _T:
+        """在事务提交成功后触发所有进程内事件监听器，保证仅通知已提交事件。"""
+
+        def _wrapped(conn: sqlite3.Connection) -> tuple[_T, set[str]]:
+            touched: set[str] = set()
+            _TX_TOUCHED_RUNS.runs = touched
+            try:
+                res = fn(conn)
+            finally:
+                _TX_TOUCHED_RUNS.runs = None
+            return (res, touched)
+
+        result, touched_runs = await self.db.write_transaction(_wrapped)
+        if touched_runs and self._event_listeners:
+            for rid in touched_runs:
+                for listener in list(self._event_listeners):
+                    try:
+                        listener(rid)
+                    except Exception:
+                        pass
+        return result
 
     async def init_schema(self) -> None:
         await self.db.execute_script(RUNTIME_SCHEMA_SQL)
@@ -264,7 +305,7 @@ class RuntimeStore:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (rid,)).fetchone()
             return _row_to_run(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def claim_next_run(
         self,
@@ -316,7 +357,7 @@ class RuntimeStore:
             )
             return run
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def renew_lease(
         self,
@@ -339,7 +380,7 @@ class RuntimeStore:
             )
             return cur.rowcount == 1
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def request_cancel(self, run_id: str) -> bool:
         now = utc_now_iso()
@@ -351,12 +392,43 @@ class RuntimeStore:
             )
             return cur.rowcount == 1
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def get_run(self, run_id: str) -> RunRecord | None:
         def _q(conn: sqlite3.Connection) -> RunRecord | None:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return _row_to_run(row) if row is not None else None
+
+        return await self.db.read(_q)
+
+    async def list_runs(
+        self,
+        *,
+        status: RunStatus | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[RunRecord]:
+        def _q(conn: sqlite3.Connection) -> list[RunRecord]:
+            if status is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM runs
+                    WHERE status = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (status.value, limit, offset),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM runs
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (limit, offset),
+                ).fetchall()
+            return [_row_to_run(r) for r in rows]
 
         return await self.db.read(_q)
 
@@ -400,7 +472,7 @@ class RuntimeStore:
                 turn_index=turn_index,
             )
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def record_llm_responded(
         self,
@@ -458,7 +530,7 @@ class RuntimeStore:
             )
             return seq
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def record_llm_failed(self, run_id: str, turn_index: int, error_message: str) -> int:
         def _tx(conn: sqlite3.Connection) -> int:
@@ -470,7 +542,7 @@ class RuntimeStore:
                 turn_index=turn_index,
             )
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def start_tool_invocation(
         self,
@@ -536,7 +608,7 @@ class RuntimeStore:
             ).fetchone()
             return _row_to_invocation(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def mark_tool_executing(self, idempotency_key: str) -> ToolInvocationRecord:
         now = utc_now_iso()
@@ -556,7 +628,7 @@ class RuntimeStore:
             ).fetchone()
             return _row_to_invocation(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def record_tool_succeeded(
         self,
@@ -625,7 +697,7 @@ class RuntimeStore:
             ).fetchone()
             return _row_to_invocation(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def record_tool_failed(
         self,
@@ -663,7 +735,7 @@ class RuntimeStore:
             ).fetchone()
             return _row_to_invocation(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def record_tool_reconcile_unknown(
         self,
@@ -705,7 +777,7 @@ class RuntimeStore:
                 (RunStatus.NEEDS_HUMAN_RECONCILE.value, reason, now, invocation.run_id),
             )
 
-        await self.db.write_transaction(_tx)
+        await self._write_tx(_tx)
 
     async def resolve_human_reconcile(
         self,
@@ -792,7 +864,7 @@ class RuntimeStore:
                 (RunStatus.PENDING.value, now, run_id, RunStatus.NEEDS_HUMAN_RECONCILE.value),
             )
 
-        await self.db.write_transaction(_tx)
+        await self._write_tx(_tx)
 
     async def mark_run_succeeded(self, run_id: str, final_answer: str) -> None:
         now = utc_now_iso()
@@ -815,7 +887,7 @@ class RuntimeStore:
                 now_iso=now,
             )
 
-        await self.db.write_transaction(_tx)
+        await self._write_tx(_tx)
 
     async def mark_run_failed(self, run_id: str, error_message: str) -> None:
         now = utc_now_iso()
@@ -838,7 +910,7 @@ class RuntimeStore:
                 now_iso=now,
             )
 
-        await self.db.write_transaction(_tx)
+        await self._write_tx(_tx)
 
     async def mark_run_cancelled(self, run_id: str) -> None:
         now = utc_now_iso()
@@ -860,7 +932,7 @@ class RuntimeStore:
                 now_iso=now,
             )
 
-        await self.db.write_transaction(_tx)
+        await self._write_tx(_tx)
 
     # ------------------------------------------------------------------
     # HITL 审批生命周期（挂起、CAS 裁决、过期与防轰炸拒绝）
@@ -903,7 +975,7 @@ class RuntimeStore:
             ).fetchone()
             return _row_to_invocation(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def create_approval_and_suspend(
         self,
@@ -1063,7 +1135,7 @@ class RuntimeStore:
             ).fetchone()
             return (_row_to_invocation(inv_row), _row_to_approval(appr_row), False)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
         def _q(conn: sqlite3.Connection) -> ApprovalRecord | None:
@@ -1194,7 +1266,7 @@ class RuntimeStore:
             )
             return appr
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def expire_pending_approvals(
         self, now_iso: str | None = None
@@ -1273,7 +1345,7 @@ class RuntimeStore:
                 expired.append(appr)
             return expired
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     # ------------------------------------------------------------------
     # 跨天定时调度与 Durable Timer（含重启去重与强制污点继承）
@@ -1318,7 +1390,7 @@ class RuntimeStore:
             row = conn.execute("SELECT * FROM schedules WHERE id = ?", (sid,)).fetchone()
             return _row_to_schedule(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def get_schedule(self, schedule_id: str) -> ScheduleRecord | None:
         def _q(conn: sqlite3.Connection) -> ScheduleRecord | None:
@@ -1360,7 +1432,7 @@ class RuntimeStore:
             )
             return cur.rowcount == 1
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def suspend_run_for_timer(
         self,
@@ -1467,7 +1539,7 @@ class RuntimeStore:
             ).fetchone()
             return (_row_to_invocation(inv_row), _row_to_schedule(sched_row))
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def fire_due_schedules(
         self,
@@ -1626,7 +1698,7 @@ class RuntimeStore:
                 )
             return fired
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     # ------------------------------------------------------------------
     # 分层隔离记忆（防 Label Creep 永久污染 + 用户显式晋升）
@@ -1669,7 +1741,7 @@ class RuntimeStore:
             row = conn.execute("SELECT * FROM memories WHERE id = ?", (mid,)).fetchone()
             return _row_to_memory(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
 
     async def get_memory(self, memory_id: str) -> MemoryRecord | None:
         def _q(conn: sqlite3.Connection) -> MemoryRecord | None:
@@ -1748,4 +1820,4 @@ class RuntimeStore:
             row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
             return _row_to_memory(row)
 
-        return await self.db.write_transaction(_tx)
+        return await self._write_tx(_tx)
