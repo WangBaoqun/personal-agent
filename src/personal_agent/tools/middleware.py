@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from opentelemetry.trace import Status, StatusCode
+
 from personal_agent.db.models import (
     ActionClass,
     ApprovalStatus,
@@ -24,6 +26,11 @@ from personal_agent.db.models import (
 )
 from personal_agent.db.runtime_store import RuntimeStore
 from personal_agent.db.sandbox_store import SandboxStore
+from personal_agent.observability import (
+    get_tracer,
+    safe_tool_span_attributes,
+    sanitize_error_message,
+)
 from personal_agent.runtime.fault_injection import CrashPoint, FaultInjector
 from personal_agent.tools.policy import (
     PolicyContext,
@@ -126,6 +133,54 @@ class ToolMiddleware:
         if inv is not None and inv.status in TERMINAL_INVOCATION_STATUSES:
             return None
 
+        tracer = get_tracer("personal_agent.tools")
+        base_attrs = safe_tool_span_attributes(tc.name, tc.arguments)
+        base_attrs.update(
+            {
+                "run.id": state.run.id,
+                "turn.index": int(turn_index),
+                "step.id": step_id,
+                "policy.mode": self.policy_mode.value,
+                "run.taint_level": state.run.taint_level.value,
+            }
+        )
+        with tracer.start_as_current_span("tool.call", attributes=base_attrs) as span:
+            branch_status = await self._handle_tool_call_inner(state, turn_index, tc, step_id, inv, span)
+            final_inv = state.invocations_by_step.get(step_id)
+            if final_inv is not None:
+                span.set_attribute("tool.status", final_inv.status.value)
+                span.set_attribute("tool.action_class", final_inv.action_class.value)
+                span.set_attribute("tool.risk_level", final_inv.risk_level.value)
+                span.set_attribute("tool.args_hash", final_inv.args_hash)
+                if isinstance(final_inv.result, dict):
+                    res_attrs = safe_tool_span_attributes(
+                        tc.name,
+                        None,
+                        result=final_inv.result,
+                        result_chars=len(final_inv.truncated_result_text or ""),
+                    )
+                    for k, v in res_attrs.items():
+                        span.set_attribute(k, v)
+                if final_inv.status in (InvocationStatus.FAILED, InvocationStatus.REJECTED):
+                    span.set_status(
+                        Status(
+                            StatusCode.ERROR,
+                            sanitize_error_message(final_inv.error_message or final_inv.status.value),
+                        )
+                    )
+            if branch_status is not None:
+                span.set_attribute("run.branch_status", branch_status.value)
+            return branch_status
+
+    async def _handle_tool_call_inner(
+        self,
+        state: RunState,
+        turn_index: int,
+        tc: ToolCallSpec,
+        step_id: str,
+        inv: ToolInvocationRecord | None,
+        span: Any,
+    ) -> RunStatus | None:
         spec = self.tool_registry.get(tc.name)
         if spec is None:
             if inv is None:
@@ -174,7 +229,7 @@ class ToolMiddleware:
         # 路径 3：首次工具调用 -> 动态风险评估、2x4 策略矩阵、防轰炸与 HITL 挂起
         # ------------------------------------------------------------------
         elif inv is None:
-            inv, early_status = await self._evaluate_and_start_fresh(state, turn_index, spec, tc)
+            inv, early_status = await self._evaluate_and_start_fresh(state, turn_index, spec, tc, span=span)
             if early_status is not None:
                 return early_status
             if inv is None or inv.status in TERMINAL_INVOCATION_STATUSES:
@@ -289,6 +344,8 @@ class ToolMiddleware:
         turn_index: int,
         spec: ToolSpec,
         tc: ToolCallSpec,
+        *,
+        span: Any = None,
     ) -> tuple[ToolInvocationRecord | None, RunStatus | None]:
         # 重新读取最新 Run 状态，确保同一并行批次前序工具触发的污点升级立刻生效。
         fresh_run = await self.store.get_run(state.run.id)
@@ -316,6 +373,11 @@ class ToolMiddleware:
             taint_level=state.run.taint_level,
             policy_mode=self.policy_mode,
         )
+        if span is not None:
+            span.set_attribute("policy.action", decision.action.value)
+            span.set_attribute("tool.sink_tainted", bool(assessment.sink_tainted))
+            span.set_attribute("tool.action_class", assessment.action_class.value)
+            span.set_attribute("tool.risk_level", assessment.risk_level.value)
 
         # 拒绝后防同目标重试：对 WRITE_EXTERNAL_IRREVERSIBLE 检查历史 REJECTED 目标。
         if (

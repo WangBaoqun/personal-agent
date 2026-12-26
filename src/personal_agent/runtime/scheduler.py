@@ -36,12 +36,18 @@ class DurableScheduler:
         self._stop.set()
         self._wakeup.set()
 
-    async def tick(self, *, now_iso: str | None = None) -> dict[str, Any]:
+    async def tick(
+        self,
+        *,
+        now_iso: str | None = None,
+        trace_context: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """执行单次调度检查：过期审批回收 + 到期 schedules 触发。"""
         expired = await self.store.expire_pending_approvals(now_iso=now_iso)
         fired = await self.store.fire_due_schedules(
             self.config_provider(),
             now_iso=now_iso,
+            trace_context=trace_context,
         )
         if (expired or fired) and self.on_run_ready is not None:
             self.on_run_ready()

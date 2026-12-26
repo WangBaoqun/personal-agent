@@ -13,7 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from opentelemetry.trace import SpanKind, Status, StatusCode
+
 from personal_agent.mcp_servers.protocol import MCP_PROTOCOL_VERSION
+from personal_agent.observability import (
+    get_tracer,
+    safe_tool_span_attributes,
+    sanitize_error_message,
+)
 
 
 class MCPError(RuntimeError):
@@ -308,28 +315,56 @@ class StdioMCPClient:
         timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         timeout = timeout_seconds or self.config.default_timeout_seconds
-        async with self._lock:
-            await self._ensure_started_locked()
-            res = await self._rpc_locked(
-                "tools/call",
-                {"name": tool_name, "arguments": arguments},
-                timeout_seconds=timeout,
-            )
-            structured = res.get("structuredContent")
-            if structured is None:
-                content = res.get("content") or []
-                if content and isinstance(content[0], dict) and "text" in content[0]:
-                    structured = json.loads(content[0]["text"])
-                else:
-                    structured = {}
-            if res.get("isError"):
-                err_msg = (
-                    structured.get("error")
-                    if isinstance(structured, dict) and "error" in structured
-                    else str(structured)
+        tracer = get_tracer("personal_agent.mcp")
+        attrs = safe_tool_span_attributes(tool_name, arguments)
+        attrs.update(
+            {
+                "mcp.server": self.config.name,
+                "mcp.tool_name": tool_name,
+                "mcp.timeout_seconds": float(timeout),
+            }
+        )
+        with tracer.start_as_current_span(
+            f"mcp.call_tool/{self.config.name}/{tool_name}",
+            kind=SpanKind.CLIENT,
+            attributes=attrs,
+        ) as span:
+            try:
+                async with self._lock:
+                    await self._ensure_started_locked()
+                    res = await self._rpc_locked(
+                        "tools/call",
+                        {"name": tool_name, "arguments": arguments},
+                        timeout_seconds=timeout,
+                    )
+                    structured = res.get("structuredContent")
+                    if structured is None:
+                        content = res.get("content") or []
+                        if content and isinstance(content[0], dict) and "text" in content[0]:
+                            structured = json.loads(content[0]["text"])
+                        else:
+                            structured = {}
+                    if res.get("isError"):
+                        err_msg = (
+                            structured.get("error")
+                            if isinstance(structured, dict) and "error" in structured
+                            else str(structured)
+                        )
+                        raise MCPProcessError(f"MCP tool '{tool_name}' failed: {err_msg}")
+                    out = dict(structured) if isinstance(structured, dict) else {"value": structured}
+                span.set_attribute("mcp.ok", True)
+                for k, v in safe_tool_span_attributes(tool_name, None, result=out).items():
+                    span.set_attribute(k, v)
+                return out
+            except Exception as exc:
+                span.set_attribute("mcp.ok", False)
+                span.set_status(
+                    Status(
+                        StatusCode.ERROR,
+                        sanitize_error_message(f"{type(exc).__name__}: {exc}"),
+                    )
                 )
-                raise MCPProcessError(f"MCP tool '{tool_name}' failed: {err_msg}")
-            return dict(structured) if isinstance(structured, dict) else {"value": structured}
+                raise
 
     async def _terminate_locked(self) -> None:
         proc = self._proc

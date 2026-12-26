@@ -32,6 +32,7 @@ from personal_agent.db.models import (
     ScheduleKind,
     TaintLevel,
 )
+from personal_agent.observability import capture_trace_context
 
 if TYPE_CHECKING:
     from personal_agent.api.app import AppRuntime
@@ -118,12 +119,14 @@ def build_api_router() -> APIRouter:
         _identity: AuthIdentity = Depends(_require_write),
         runtime: AppRuntime = Depends(_get_runtime),
     ) -> RunSummaryResponse:
+        trace_ctx = capture_trace_context()
         run = await runtime.runtime_store.create_run(
             user_input=body.user_input,
             config_snapshot=runtime.make_config_snapshot(),
             max_steps=body.max_steps or runtime.settings.default_max_steps,
             max_tokens=body.max_tokens or runtime.settings.default_max_tokens,
             max_approvals=body.max_approvals or runtime.settings.default_max_approvals,
+            trace_context=trace_ctx or None,
         )
         runtime.worker.notify()
         return RunSummaryResponse.from_record(run)
@@ -367,7 +370,11 @@ def build_api_router() -> APIRouter:
         _identity: AuthIdentity = Depends(_require_write),
         runtime: AppRuntime = Depends(_get_runtime),
     ) -> dict[str, Any]:
-        return await runtime.scheduler.tick(now_iso=now_iso)
+        trace_ctx = capture_trace_context()
+        return await runtime.scheduler.tick(
+            now_iso=now_iso,
+            trace_context=trace_ctx or None,
+        )
 
     # ------------------------------------------------------------------
     # Memories 分层记忆查询与显式人工晋升（Declassification）

@@ -53,6 +53,10 @@ class Settings:
     sse_poll_interval_seconds: float = 0.3
     sse_heartbeat_interval_seconds: float = 15.0
 
+    otel_exporter: str = "console"
+    otel_otlp_endpoint: str = "http://127.0.0.1:4318/v1/traces"
+    otel_service_name: str = "personal-agent"
+
     @classmethod
     def from_env(cls, env_file: str | Path | None = None) -> "Settings":
         if env_file is not None:
@@ -116,4 +120,7 @@ class Settings:
                     str(cls.sse_heartbeat_interval_seconds),
                 )
             ),
+            otel_exporter=os.getenv("OTEL_EXPORTER", cls.otel_exporter).strip().lower(),
+            otel_otlp_endpoint=os.getenv("OTEL_OTLP_ENDPOINT", cls.otel_otlp_endpoint),
+            otel_service_name=os.getenv("OTEL_SERVICE_NAME", cls.otel_service_name),
         )

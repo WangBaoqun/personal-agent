@@ -257,6 +257,7 @@ class RuntimeStore:
         max_steps: int = 20,
         max_tokens: int = 32000,
         max_approvals: int = 3,
+        trace_context: dict[str, str] | None = None,
     ) -> RunRecord:
         rid = run_id or f"run_{uuid.uuid4().hex[:12]}"
         literals = (
@@ -265,6 +266,13 @@ class RuntimeStore:
             else list(trusted_literals)
         )
         now = utc_now_iso()
+        created_payload: dict[str, Any] = {
+            "user_input": user_input,
+            "trigger_type": trigger_type.value,
+            "taint_level": taint_level.value,
+        }
+        if trace_context:
+            created_payload["trace_context"] = dict(trace_context)
 
         def _tx(conn: sqlite3.Connection) -> RunRecord:
             conn.execute(
@@ -295,11 +303,7 @@ class RuntimeStore:
                 conn,
                 rid,
                 EventType.RUN_CREATED,
-                {
-                    "user_input": user_input,
-                    "trigger_type": trigger_type.value,
-                    "taint_level": taint_level.value,
-                },
+                created_payload,
                 now_iso=now,
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (rid,)).fetchone()
@@ -1549,6 +1553,7 @@ class RuntimeStore:
         max_steps: int = 20,
         max_tokens: int = 32000,
         max_approvals: int = 3,
+        trace_context: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """原子触发所有到期调度项，利用 last_dedup_key 防重启重复触发，并强制继承 creator_trust。"""
         now_dt = (
@@ -1653,17 +1658,20 @@ class RuntimeStore:
                         now,
                     ),
                 )
+                sched_created_payload: dict[str, Any] = {
+                    "user_input": sched.instruction,
+                    "trigger_type": TriggerType.SCHEDULE.value,
+                    "trigger_id": sched.id,
+                    "taint_level": inherited_trust.value,
+                    "target_url": sched.target_url,
+                }
+                if trace_context:
+                    sched_created_payload["trace_context"] = dict(trace_context)
                 _append_event_in_tx(
                     conn,
                     new_run_id,
                     EventType.RUN_CREATED,
-                    {
-                        "user_input": sched.instruction,
-                        "trigger_type": TriggerType.SCHEDULE.value,
-                        "trigger_id": sched.id,
-                        "taint_level": inherited_trust.value,
-                        "target_url": sched.target_url,
-                    },
+                    sched_created_payload,
                     now_iso=now,
                 )
 

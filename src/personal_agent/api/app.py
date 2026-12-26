@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from opentelemetry.sdk.trace.export import SpanExporter
+from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from personal_agent.agent.llm_client import LLMClient, OpenAICompatibleLLMClient
 from personal_agent.agent.loop import ControlLoop
@@ -20,6 +22,13 @@ from personal_agent.db.runtime_store import RuntimeStore
 from personal_agent.db.sandbox_store import SandboxStore
 from personal_agent.db.sqlite import SingleWriterSQLite
 from personal_agent.mcp_servers.client import MCPManager
+from personal_agent.observability import (
+    ObservabilityHandle,
+    configure_observability,
+    extract_trace_context,
+    get_tracer,
+    sanitize_error_message,
+)
 from personal_agent.runtime.fault_injection import FaultInjector
 from personal_agent.runtime.scheduler import DurableScheduler
 from personal_agent.runtime.worker import AgentWorker
@@ -51,6 +60,7 @@ class AppRuntime:
     scheduler: DurableScheduler
     broadcaster: RunEventBroadcaster
     auth_manager: AuthManager
+    observability: ObservabilityHandle
     owns_llm_client: bool = False
     owns_mcp_manager: bool = True
     background_tasks: list[asyncio.Task[None]] = field(default_factory=list)
@@ -73,6 +83,7 @@ def create_app(
     disable_background_workers: bool | None = None,
     policy_mode: PolicyMode | None = None,
     fault_injector: FaultInjector | None = None,
+    otel_exporter: SpanExporter | None = None,
 ) -> FastAPI:
     """创建配置好完整生命周期与路由的 FastAPI 应用实例。"""
     cfg = settings or Settings.from_env()
@@ -85,6 +96,12 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        obs_handle = configure_observability(
+            exporter_mode=cfg.otel_exporter,
+            service_name=cfg.otel_service_name,
+            otlp_endpoint=cfg.otel_otlp_endpoint,
+            custom_exporter=otel_exporter,
+        )
         runtime_db = SingleWriterSQLite(cfg.runtime_db_path)
         sandbox_db = SingleWriterSQLite(cfg.sandbox_db_path)
         runtime_store = RuntimeStore(runtime_db)
@@ -172,6 +189,7 @@ def create_app(
             scheduler=scheduler,
             broadcaster=broadcaster,
             auth_manager=AuthManager(cfg.api_bearer_token),
+            observability=obs_handle,
             owns_llm_client=owns_llm,
             owns_mcp_manager=owns_mcp,
         )
@@ -205,6 +223,7 @@ def create_app(
                 await resolved_llm.close()
             runtime_db.close()
             sandbox_db.close()
+            obs_handle.shutdown()
             app.state.runtime = None
 
     app = FastAPI(
@@ -212,5 +231,34 @@ def create_app(
         version="1.1.0",
         lifespan=lifespan,
     )
+
+    @app.middleware("http")
+    async def otel_http_middleware(request: Request, call_next: Any) -> Any:
+        tracer = get_tracer("personal_agent.api")
+        incoming_carrier = {
+            k.lower(): v
+            for k, v in request.headers.items()
+            if k.lower() in {"traceparent", "tracestate"}
+        }
+        parent_ctx = extract_trace_context(incoming_carrier)
+        with tracer.start_as_current_span(
+            f"HTTP {request.method} {request.url.path}",
+            context=parent_ctx,
+            kind=SpanKind.SERVER,
+            attributes={
+                "http.method": request.method,
+                "http.route": request.url.path,
+            },
+        ) as span:
+            try:
+                response = await call_next(request)
+                span.set_attribute("http.status_code", int(response.status_code))
+                if response.status_code >= 500:
+                    span.set_status(Status(StatusCode.ERROR, f"HTTP {response.status_code}"))
+                return response
+            except Exception as exc:
+                span.set_status(Status(StatusCode.ERROR, sanitize_error_message(f"{type(exc).__name__}: {exc}")))
+                raise
+
     app.include_router(build_api_router())
     return app
