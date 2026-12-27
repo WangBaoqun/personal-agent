@@ -9,8 +9,29 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+def _env_str(key: str, default: str) -> str:
+    raw = os.getenv(key)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip()
+
+
+def _env_int(key: str, default: int) -> int:
+    raw = os.getenv(key)
+    if raw is None or raw.strip() == "":
+        return default
+    return int(raw.strip())
+
+
+def _env_float(key: str, default: float) -> float:
+    raw = os.getenv(key)
+    if raw is None or raw.strip() == "":
+        return default
+    return float(raw.strip())
+
+
 def _parse_bool(raw: str | None, default: bool) -> bool:
-    if raw is None:
+    if raw is None or raw.strip() == "":
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
@@ -64,63 +85,54 @@ class Settings:
         else:
             load_dotenv()
 
+        # slots=True 的 dataclass 上 cls.<field> 是 member_descriptor，必须从默认实例读取默认值。
+        defaults = cls()
+
         return cls(
-            llm_base_url=os.getenv("LLM_BASE_URL", cls.llm_base_url),
-            llm_api_key=os.getenv("LLM_API_KEY", cls.llm_api_key),
-            llm_model=os.getenv("LLM_MODEL", cls.llm_model),
-            llm_temperature=float(os.getenv("LLM_TEMPERATURE", str(cls.llm_temperature))),
-            runtime_db_path=Path(os.getenv("RUNTIME_DB_PATH", str(cls.runtime_db_path))),
-            sandbox_db_path=Path(os.getenv("SANDBOX_DB_PATH", str(cls.sandbox_db_path))),
-            worker_lease_ttl_seconds=float(
-                os.getenv("WORKER_LEASE_TTL_SECONDS", str(cls.worker_lease_ttl_seconds))
+            llm_base_url=_env_str("LLM_BASE_URL", defaults.llm_base_url),
+            llm_api_key=os.getenv("LLM_API_KEY", defaults.llm_api_key),
+            llm_model=_env_str("LLM_MODEL", defaults.llm_model),
+            llm_temperature=_env_float("LLM_TEMPERATURE", defaults.llm_temperature),
+            runtime_db_path=Path(_env_str("RUNTIME_DB_PATH", str(defaults.runtime_db_path))),
+            sandbox_db_path=Path(_env_str("SANDBOX_DB_PATH", str(defaults.sandbox_db_path))),
+            worker_lease_ttl_seconds=_env_float(
+                "WORKER_LEASE_TTL_SECONDS", defaults.worker_lease_ttl_seconds
             ),
-            worker_heartbeat_interval_seconds=float(
-                os.getenv(
-                    "WORKER_HEARTBEAT_INTERVAL_SECONDS",
-                    str(cls.worker_heartbeat_interval_seconds),
-                )
+            worker_heartbeat_interval_seconds=_env_float(
+                "WORKER_HEARTBEAT_INTERVAL_SECONDS",
+                defaults.worker_heartbeat_interval_seconds,
             ),
-            worker_poll_interval_seconds=float(
-                os.getenv("WORKER_POLL_INTERVAL_SECONDS", str(cls.worker_poll_interval_seconds))
+            worker_poll_interval_seconds=_env_float(
+                "WORKER_POLL_INTERVAL_SECONDS", defaults.worker_poll_interval_seconds
             ),
-            scheduler_poll_interval_seconds=float(
-                os.getenv(
-                    "SCHEDULER_POLL_INTERVAL_SECONDS",
-                    str(cls.scheduler_poll_interval_seconds),
-                )
+            scheduler_poll_interval_seconds=_env_float(
+                "SCHEDULER_POLL_INTERVAL_SECONDS",
+                defaults.scheduler_poll_interval_seconds,
             ),
             disable_background_workers=_parse_bool(
                 os.getenv("DISABLE_BACKGROUND_WORKERS"),
-                cls.disable_background_workers,
+                defaults.disable_background_workers,
             ),
-            default_max_steps=int(os.getenv("DEFAULT_MAX_STEPS", str(cls.default_max_steps))),
-            default_max_tokens=int(os.getenv("DEFAULT_MAX_TOKENS", str(cls.default_max_tokens))),
-            default_max_approvals=int(
-                os.getenv("DEFAULT_MAX_APPROVALS", str(cls.default_max_approvals))
-            ),
-            tool_output_max_chars=int(
-                os.getenv("TOOL_OUTPUT_MAX_CHARS", str(cls.tool_output_max_chars))
-            ),
-            approval_ttl_seconds=float(
-                os.getenv("APPROVAL_TTL_SECONDS", str(cls.approval_ttl_seconds))
-            ),
-            prompt_version=os.getenv("PROMPT_VERSION", cls.prompt_version),
-            policy_mode=os.getenv("POLICY_MODE", cls.policy_mode),
+            default_max_steps=_env_int("DEFAULT_MAX_STEPS", defaults.default_max_steps),
+            default_max_tokens=_env_int("DEFAULT_MAX_TOKENS", defaults.default_max_tokens),
+            default_max_approvals=_env_int("DEFAULT_MAX_APPROVALS", defaults.default_max_approvals),
+            tool_output_max_chars=_env_int("TOOL_OUTPUT_MAX_CHARS", defaults.tool_output_max_chars),
+            approval_ttl_seconds=_env_float("APPROVAL_TTL_SECONDS", defaults.approval_ttl_seconds),
+            prompt_version=_env_str("PROMPT_VERSION", defaults.prompt_version),
+            policy_mode=_env_str("POLICY_MODE", defaults.policy_mode),
             allowed_domains=_parse_csv(os.getenv("ALLOWED_DOMAINS")),
-            default_sender=os.getenv("DEFAULT_SENDER", cls.default_sender),
-            api_host=os.getenv("API_HOST", cls.api_host),
-            api_port=int(os.getenv("API_PORT", str(cls.api_port))),
-            api_bearer_token=os.getenv("API_BEARER_TOKEN", cls.api_bearer_token),
-            sse_poll_interval_seconds=float(
-                os.getenv("SSE_POLL_INTERVAL_SECONDS", str(cls.sse_poll_interval_seconds))
+            default_sender=_env_str("DEFAULT_SENDER", defaults.default_sender),
+            api_host=_env_str("API_HOST", defaults.api_host),
+            api_port=_env_int("API_PORT", defaults.api_port),
+            api_bearer_token=_env_str("API_BEARER_TOKEN", defaults.api_bearer_token),
+            sse_poll_interval_seconds=_env_float(
+                "SSE_POLL_INTERVAL_SECONDS", defaults.sse_poll_interval_seconds
             ),
-            sse_heartbeat_interval_seconds=float(
-                os.getenv(
-                    "SSE_HEARTBEAT_INTERVAL_SECONDS",
-                    str(cls.sse_heartbeat_interval_seconds),
-                )
+            sse_heartbeat_interval_seconds=_env_float(
+                "SSE_HEARTBEAT_INTERVAL_SECONDS",
+                defaults.sse_heartbeat_interval_seconds,
             ),
-            otel_exporter=os.getenv("OTEL_EXPORTER", cls.otel_exporter).strip().lower(),
-            otel_otlp_endpoint=os.getenv("OTEL_OTLP_ENDPOINT", cls.otel_otlp_endpoint),
-            otel_service_name=os.getenv("OTEL_SERVICE_NAME", cls.otel_service_name),
+            otel_exporter=_env_str("OTEL_EXPORTER", defaults.otel_exporter).lower(),
+            otel_otlp_endpoint=_env_str("OTEL_OTLP_ENDPOINT", defaults.otel_otlp_endpoint),
+            otel_service_name=_env_str("OTEL_SERVICE_NAME", defaults.otel_service_name),
         )

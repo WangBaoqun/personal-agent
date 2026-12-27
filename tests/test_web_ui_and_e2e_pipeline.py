@@ -306,6 +306,28 @@ async def _test_cross_day_page_watch_approval_email_e2e_pipeline(tmp_path: Path)
         assert secret not in all_trace_json, f"PII leaked into OTel trace: {secret}"
 
 
+def test_settings_from_env_handles_slots_defaults(tmp_path: Path, monkeypatch: Any) -> None:
+    """回归测试：slots=True 的 Settings.from_env 在无环境变量或空值时能正确读取默认值。"""
+    for key in (
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+        "LLM_TEMPERATURE",
+        "API_PORT",
+        "OTEL_EXPORTER",
+        "DISABLE_BACKGROUND_WORKERS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("LLM_TEMPERATURE", "")
+    empty_env = tmp_path / ".env"
+    empty_env.write_text("", encoding="utf-8")
+
+    cfg = Settings.from_env(empty_env)
+    assert cfg.llm_temperature == 0.0
+    assert cfg.api_port == 8000
+    assert cfg.otel_exporter == "console"
+    assert cfg.disable_background_workers is False
+
+
 def test_cli_module_help_exits_zero() -> None:
     env = os.environ.copy()
     src_dir = str(Path(__file__).resolve().parents[1] / "src")
