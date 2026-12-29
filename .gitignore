@@ -12,3 +12,6 @@ data/
 *.db-wal
 *.db-shm
 .scratch/
+.archify/
+GLOSSARY.md
+docs/adr/
