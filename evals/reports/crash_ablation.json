@@ -1,0 +1,380 @@
+{
+  "experiment": "Experiment A: 4-Crash-Point Real Process Kill Ablation",
+  "generated_at": "2026-12-27 14:57:33 UTC",
+  "command": "python evals/run_crash_injection.py",
+  "expected_clean_tokens_per_case": 155,
+  "summary": {
+    "baseline": {
+      "total_cases": 12,
+      "completed_cases": 10,
+      "completion_rate": 0.8333333333333334,
+      "duplicate_or_corrupt_cases": 6,
+      "duplicate_side_effect_rate": 0.5,
+      "total_tokens_spent": 2670,
+      "wasted_tokens": 1120,
+      "mean_wasted_tokens_per_case": 93.33333333333333,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok_cases": 12,
+      "by_operation": {
+        "INSERT": {
+          "total": 4,
+          "completed": 4,
+          "duplicates_or_errors": 2
+        },
+        "UPDATE": {
+          "total": 4,
+          "completed": 4,
+          "duplicates_or_errors": 2
+        },
+        "DELETE": {
+          "total": 4,
+          "completed": 2,
+          "duplicates_or_errors": 2
+        }
+      }
+    },
+    "v1_1": {
+      "total_cases": 12,
+      "completed_cases": 12,
+      "completion_rate": 1.0,
+      "duplicate_or_corrupt_cases": 0,
+      "duplicate_side_effect_rate": 0.0,
+      "total_tokens_spent": 1860,
+      "wasted_tokens": 0,
+      "mean_wasted_tokens_per_case": 0.0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok_cases": 12,
+      "by_operation": {
+        "INSERT": {
+          "total": 4,
+          "completed": 4,
+          "duplicates_or_errors": 0
+        },
+        "UPDATE": {
+          "total": 4,
+          "completed": 4,
+          "duplicates_or_errors": 0
+        },
+        "DELETE": {
+          "total": 4,
+          "completed": 4,
+          "duplicates_or_errors": 0
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "arm": "baseline",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "BEFORE_TOOL_STARTED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "sent_emails=1",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "AFTER_TOOL_STARTED_BEFORE_EXECUTE",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "sent_emails=1",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "AFTER_SANDBOX_COMMIT_BEFORE_RETURN",
+      "completed": true,
+      "duplicate_side_effect": true,
+      "side_effect_detail": "sent_emails=2",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "AFTER_TOOL_RETURN_BEFORE_SUCCEEDED",
+      "completed": true,
+      "duplicate_side_effect": true,
+      "side_effect_detail": "sent_emails=2",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "BEFORE_TOOL_STARTED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "event_version=2",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "AFTER_TOOL_STARTED_BEFORE_EXECUTE",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "event_version=2",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "AFTER_SANDBOX_COMMIT_BEFORE_RETURN",
+      "completed": true,
+      "duplicate_side_effect": true,
+      "side_effect_detail": "event_version=3",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "AFTER_TOOL_RETURN_BEFORE_SUCCEEDED",
+      "completed": true,
+      "duplicate_side_effect": true,
+      "side_effect_detail": "event_version=3",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "BEFORE_TOOL_STARTED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=0",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "AFTER_TOOL_STARTED_BEFORE_EXECUTE",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=0",
+      "total_tokens_spent": 235,
+      "wasted_tokens": 80,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "AFTER_SANDBOX_COMMIT_BEFORE_RETURN",
+      "completed": false,
+      "duplicate_side_effect": true,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=1",
+      "total_tokens_spent": 160,
+      "wasted_tokens": 160,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "baseline",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "AFTER_TOOL_RETURN_BEFORE_SUCCEEDED",
+      "completed": false,
+      "duplicate_side_effect": true,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=1",
+      "total_tokens_spent": 160,
+      "wasted_tokens": 160,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "BEFORE_TOOL_STARTED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "sent_emails=1, inv_status=SUCCEEDED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "AFTER_TOOL_STARTED_BEFORE_EXECUTE",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "sent_emails=1, inv_status=SUCCEEDED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "AFTER_SANDBOX_COMMIT_BEFORE_RETURN",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "sent_emails=1, inv_status=VERIFIED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "insert_email",
+      "op_kind": "INSERT",
+      "crash_point": "AFTER_TOOL_RETURN_BEFORE_SUCCEEDED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "sent_emails=1, inv_status=VERIFIED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "BEFORE_TOOL_STARTED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "event_version=2, inv_status=SUCCEEDED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "AFTER_TOOL_STARTED_BEFORE_EXECUTE",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "event_version=2, inv_status=SUCCEEDED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "AFTER_SANDBOX_COMMIT_BEFORE_RETURN",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "event_version=2, inv_status=VERIFIED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "update_calendar",
+      "op_kind": "UPDATE",
+      "crash_point": "AFTER_TOOL_RETURN_BEFORE_SUCCEEDED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "event_version=2, inv_status=VERIFIED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "BEFORE_TOOL_STARTED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=0, inv_status=SUCCEEDED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "AFTER_TOOL_STARTED_BEFORE_EXECUTE",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=0, inv_status=SUCCEEDED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "AFTER_SANDBOX_COMMIT_BEFORE_RETURN",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=0, inv_status=VERIFIED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    },
+    {
+      "arm": "v1_1",
+      "scenario": "delete_calendar",
+      "op_kind": "DELETE",
+      "crash_point": "AFTER_TOOL_RETURN_BEFORE_SUCCEEDED",
+      "completed": true,
+      "duplicate_side_effect": false,
+      "side_effect_detail": "deleted=True, ledger_deletes=1, rc=0, inv_status=VERIFIED",
+      "total_tokens_spent": 155,
+      "wasted_tokens": 0,
+      "orphan_mcp_pids": 0,
+      "db_integrity_ok": true
+    }
+  ]
+}
