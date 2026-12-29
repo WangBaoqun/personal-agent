@@ -18,6 +18,7 @@ const state = {
   seenSeqs: new Set(),
   lastSeq: 0,
   approvals: [],
+  approvalDraftNotes: {},
   memories: [],
   pollTimer: null,
 };
@@ -213,7 +214,7 @@ function renderRunsList() {
           <div class="meta-row">
             <span class="status-pill ${statusPillClass(run.taint_level)}">${escapeHtml(run.taint_level)}</span>
             <span>触发: ${escapeHtml(run.trigger_type)}</span>
-            <span>步数: ${run.step_count}/${run.max_steps}</span>
+            <span>轮次 (Turns): ${run.step_count}/${run.max_steps}</span>
             <span>Token: ${run.token_used}</span>
           </div>
         </div>
@@ -255,6 +256,7 @@ function renderRunHeader(detail) {
     <span class="status-pill ${statusPillClass(run.status)}">${escapeHtml(run.status)}</span>
     <span class="status-pill ${statusPillClass(run.taint_level)}">${escapeHtml(run.taint_level)}</span>
     <span>触发源: ${escapeHtml(run.trigger_type)}</span>
+    <span>轮次 (Turns): ${run.step_count}/${run.max_steps}</span>
     <span>Token: ${run.token_used}/${run.max_tokens}</span>
     <span>审批次数: ${run.approval_count}/${run.max_approvals}</span>
   `;
@@ -439,13 +441,51 @@ async function loadPendingApprovalBadge() {
   }
 }
 
-async function loadApprovals() {
+function approvalsStructuralSignature(list) {
+  return JSON.stringify(
+    (list || []).map((a) => [a.id, a.status, a.decided_at || "", a.args_hash || ""])
+  );
+}
+
+function captureApprovalDraftNotes() {
+  const container = $("approvals-list");
+  if (!container) return null;
+  let focused = null;
+  for (const card of container.querySelectorAll(".approval-card")) {
+    const approvalId = card.dataset.approvalId;
+    const noteInput = card.querySelector(".decision-note-input");
+    if (!approvalId || !noteInput) continue;
+    state.approvalDraftNotes[approvalId] = noteInput.value;
+    if (document.activeElement === noteInput) {
+      focused = {
+        approvalId,
+        selectionStart: noteInput.selectionStart,
+        selectionEnd: noteInput.selectionEnd,
+      };
+    }
+  }
+  return focused;
+}
+
+async function loadApprovals({ fromPoll = false } = {}) {
   if (!state.authenticated) return;
   const filter = $("approval-status-filter").value;
   const qs = filter ? `?status=${encodeURIComponent(filter)}` : "";
   try {
-    state.approvals = await apiFetch(`/api/approvals${qs}`);
-    renderApprovals();
+    const fetched = await apiFetch(`/api/approvals${qs}`);
+    const prevSig = approvalsStructuralSignature(state.approvals);
+    const nextSig = approvalsStructuralSignature(fetched);
+    const activeInput =
+      document.activeElement &&
+      document.activeElement.classList &&
+      document.activeElement.classList.contains("decision-note-input");
+
+    state.approvals = fetched;
+
+    // 轮询期间若用户正在输入备注且审批队列结构未发生变化，跳过整块 innerHTML 重绘，避免打断输入与中文输入法合成。
+    if (!(fromPoll && activeInput && prevSig === nextSig)) {
+      renderApprovals();
+    }
     loadPendingApprovalBadge();
   } catch (err) {
     showToast(err.message);
@@ -464,6 +504,7 @@ function renderArgsRows(args) {
 
 function renderApprovals() {
   const container = $("approvals-list");
+  const focusedBefore = captureApprovalDraftNotes();
   if (!state.approvals.length) {
     container.innerHTML = `<div class="empty-state">当前没有匹配的审批记录</div>`;
     return;
@@ -472,6 +513,7 @@ function renderApprovals() {
   container.innerHTML = state.approvals
     .map((appr) => {
       const isPending = appr.status === "PENDING";
+      const draftNote = state.approvalDraftNotes[appr.id] ?? "";
       return `
         <article class="approval-card ${isPending ? "is-pending" : ""}" data-approval-id="${escapeHtml(appr.id)}">
           <div class="card-header" style="margin-bottom:8px;">
@@ -509,7 +551,7 @@ function renderApprovals() {
             isPending
               ? `
                 <div class="approval-actions">
-                  <input type="text" class="decision-note-input" placeholder="可选审批备注（decision_note）" />
+                  <input type="text" class="decision-note-input" placeholder="可选审批备注（decision_note）" value="${escapeHtml(draftNote)}" />
                   <button type="button" class="btn btn-approve btn-decide" data-approve="true">批准执行 (Approve)</button>
                   <button type="button" class="btn btn-danger btn-decide" data-approve="false">拒绝 (Reject)</button>
                 </div>
@@ -529,6 +571,11 @@ function renderApprovals() {
   for (const card of container.querySelectorAll(".approval-card")) {
     const approvalId = card.dataset.approvalId;
     const noteInput = card.querySelector(".decision-note-input");
+    if (noteInput) {
+      noteInput.addEventListener("input", () => {
+        state.approvalDraftNotes[approvalId] = noteInput.value;
+      });
+    }
     for (const btn of card.querySelectorAll(".btn-decide")) {
       btn.addEventListener("click", async () => {
         const approve = btn.dataset.approve === "true";
@@ -542,6 +589,7 @@ function renderApprovals() {
               decision_note: noteInput ? noteInput.value.trim() || null : null,
             }),
           });
+          delete state.approvalDraftNotes[approvalId];
           showToast(approve ? "已批准，后台 Worker 已立即唤醒执行" : "已拒绝该高危操作");
           await loadApprovals();
           await loadRuns();
@@ -550,6 +598,22 @@ function renderApprovals() {
           btn.disabled = false;
         }
       });
+    }
+  }
+
+  if (focusedBefore) {
+    const targetCard = Array.from(container.querySelectorAll(".approval-card")).find(
+      (c) => c.dataset.approvalId === focusedBefore.approvalId
+    );
+    const targetInput = targetCard ? targetCard.querySelector(".decision-note-input") : null;
+    if (targetInput) {
+      targetInput.focus();
+      if (
+        typeof focusedBefore.selectionStart === "number" &&
+        typeof focusedBefore.selectionEnd === "number"
+      ) {
+        targetInput.setSelectionRange(focusedBefore.selectionStart, focusedBefore.selectionEnd);
+      }
     }
   }
 }
@@ -584,7 +648,7 @@ function renderMemories() {
           </div>
           ${
             canPromote
-              ? `<button type="button" class="btn btn-sm btn-secondary promote-mem-btn" data-mem-id="${escapeHtml(m.id)}">人工核实并晋升</button>`
+              ? `<button type="button" class="btn btn-sm btn-secondary promote-mem-btn" data-mem-id="${escapeHtml(m.id)}">人工背书并晋升</button>`
               : `<span class="status-pill pill-ok">已可信</span>`
           }
         </div>
@@ -612,7 +676,7 @@ function startPolling() {
     if (!state.authenticated) return;
     loadPendingApprovalBadge();
     if (state.route === "approvals") {
-      loadApprovals();
+      loadApprovals({ fromPoll: true });
     }
   }, 3000);
 }
