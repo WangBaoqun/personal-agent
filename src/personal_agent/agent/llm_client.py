@@ -1,9 +1,13 @@
-"""OpenAI 兼容 LLM 客户端抽象（基于 AsyncOpenAI）。"""
+"""OpenAI 兼容 LLM 客户端抽象（基于 AsyncOpenAI，含单次超时与指数退避重试）。"""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
+
+import httpx
 
 from personal_agent.db.models import ConfigSnapshot, LLMResponse, ToolCallSpec
 
@@ -18,12 +22,63 @@ class LLMClient(Protocol):
     ) -> LLMResponse: ...
 
 
-class OpenAICompatibleLLMClient:
-    """基于官方 openai.AsyncOpenAI 的轻量封装，支持任意兼容的 base_url。"""
+def _is_transient_llm_error(exc: BaseException) -> bool:
+    """判定是否为可重试的瞬态错误（429 限流、5xx 服务端异常、网络/连接超时）。"""
+    if isinstance(
+        exc,
+        (
+            asyncio.TimeoutError,
+            TimeoutError,
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+            httpx.NetworkError,
+        ),
+    ):
+        return True
 
-    def __init__(self, *, api_key: str, default_base_url: str | None = None) -> None:
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and (status_code == 429 or status_code >= 500):
+        return True
+
+    try:
+        from openai import (
+            APIConnectionError,
+            APITimeoutError,
+            InternalServerError,
+            RateLimitError,
+        )
+
+        if isinstance(
+            exc,
+            (APITimeoutError, APIConnectionError, RateLimitError, InternalServerError),
+        ):
+            return True
+    except Exception:
+        pass
+
+    return False
+
+
+class OpenAICompatibleLLMClient:
+    """基于官方 openai.AsyncOpenAI 的轻量封装，支持超时、指数退避重试与任意兼容 base_url。"""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        default_base_url: str | None = None,
+        timeout_seconds: float = 60.0,
+        max_retries: int = 3,
+        retry_base_delay_seconds: float = 1.0,
+        sleep_fn: Callable[[float], Awaitable[None]] | None = None,
+    ) -> None:
         self._api_key = api_key
         self._default_base_url = default_base_url
+        self._timeout_seconds = max(0.01, float(timeout_seconds))
+        self._max_retries = max(0, int(max_retries))
+        self._retry_base_delay_seconds = max(0.0, float(retry_base_delay_seconds))
+        self._sleep = sleep_fn or asyncio.sleep
         self._clients: dict[str, Any] = {}
 
     def _get_client(self, base_url: str) -> Any:
@@ -32,7 +87,13 @@ class OpenAICompatibleLLMClient:
         if client is None:
             from openai import AsyncOpenAI
 
-            client = AsyncOpenAI(api_key=self._api_key, base_url=url)
+            # 禁用 SDK 内部隐藏重试，统一由本客户端执行确定性超时与指数退避重试。
+            client = AsyncOpenAI(
+                api_key=self._api_key,
+                base_url=url,
+                timeout=self._timeout_seconds,
+                max_retries=0,
+            )
             self._clients[url] = client
         return client
 
@@ -52,7 +113,20 @@ class OpenAICompatibleLLMClient:
         if tools:
             kwargs["tools"] = tools
 
-        completion = await client.chat.completions.create(**kwargs)
+        completion: Any = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                completion = await asyncio.wait_for(
+                    client.chat.completions.create(**kwargs),
+                    timeout=self._timeout_seconds,
+                )
+                break
+            except Exception as exc:
+                if attempt >= self._max_retries or not _is_transient_llm_error(exc):
+                    raise
+                delay = self._retry_base_delay_seconds * (2**attempt)
+                await self._sleep(delay)
+
         choice = completion.choices[0]
         msg = choice.message
 

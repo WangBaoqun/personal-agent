@@ -48,6 +48,9 @@ class Settings:
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.0
+    llm_timeout_seconds: float = 60.0
+    llm_max_retries: int = 3
+    llm_retry_base_delay_seconds: float = 1.0
 
     runtime_db_path: Path = Path("data/runtime.db")
     sandbox_db_path: Path = Path("data/sandbox.db")
@@ -93,6 +96,13 @@ class Settings:
             llm_api_key=os.getenv("LLM_API_KEY", defaults.llm_api_key),
             llm_model=_env_str("LLM_MODEL", defaults.llm_model),
             llm_temperature=_env_float("LLM_TEMPERATURE", defaults.llm_temperature),
+            llm_timeout_seconds=_env_float(
+                "LLM_TIMEOUT_SECONDS", defaults.llm_timeout_seconds
+            ),
+            llm_max_retries=_env_int("LLM_MAX_RETRIES", defaults.llm_max_retries),
+            llm_retry_base_delay_seconds=_env_float(
+                "LLM_RETRY_BASE_DELAY_SECONDS", defaults.llm_retry_base_delay_seconds
+            ),
             runtime_db_path=Path(_env_str("RUNTIME_DB_PATH", str(defaults.runtime_db_path))),
             sandbox_db_path=Path(_env_str("SANDBOX_DB_PATH", str(defaults.sandbox_db_path))),
             worker_lease_ttl_seconds=_env_float(

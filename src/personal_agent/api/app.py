@@ -133,6 +133,9 @@ def create_app(
         resolved_llm: LLMClient = llm_client or OpenAICompatibleLLMClient(
             api_key=cfg.llm_api_key,
             default_base_url=cfg.llm_base_url,
+            timeout_seconds=cfg.llm_timeout_seconds,
+            max_retries=cfg.llm_max_retries,
+            retry_base_delay_seconds=cfg.llm_retry_base_delay_seconds,
         )
 
         # 延迟绑定 scheduler.notify，解决注册工具与构造调度器的顺序依赖。
