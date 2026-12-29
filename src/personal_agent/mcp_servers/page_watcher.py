@@ -73,7 +73,7 @@ def build_page_watcher_mcp_server(
         host = (parsed.hostname or "").lower()
         if parsed.scheme not in ("http", "https") or not host:
             raise ValueError(f"Invalid http/https URL: {url}")
-        if mode == "LIVE_HTTP" and allowed_domains and host not in allowed_domains:
+        if mode == "LIVE_HTTP" and host not in allowed_domains:
             raise PermissionError(
                 f"Domain '{host}' is not in LIVE_HTTP allowlist ({sorted(allowed_domains)})"
             )

@@ -13,12 +13,11 @@ from urllib.parse import urlparse
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _URL_RE = re.compile(r"https?://[^\s<>'\"()\[\]{}，。；！？、]+")
-_DOMAIN_RE = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b")
 _TRAILING_PUNCT = ".,;:!?)]}'\"，。；！？、"
 
 
 def extract_trusted_literals(user_input: str) -> list[str]:
-    """确定性提取用户输入中显式提及的邮箱、URL 与域名（小写去重并排序）。"""
+    """确定性提取用户输入中显式提及的邮箱地址与 http(s):// URL 及其主机域名（小写去重并排序）。"""
     literals: set[str] = set()
 
     for match in _EMAIL_RE.findall(user_input):
@@ -36,9 +35,6 @@ def extract_trusted_literals(user_input: str) -> list[str]:
         parsed = urlparse(cleaned)
         if parsed.hostname:
             literals.add(parsed.hostname.lower())
-
-    for dom in _DOMAIN_RE.findall(user_input):
-        literals.add(dom.lower())
 
     return sorted(literals)
 

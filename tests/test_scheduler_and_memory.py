@@ -243,6 +243,15 @@ def test_schedule_taint_inheritance_blocks_persistent_injection_and_supports_tru
                 )
                 worker_inj = AgentWorker(store=store, control_loop=loop_inj)
                 run_inj = await store.create_run("Check my inbox", _cfg(registry))
+                # 第一道防线：UNTRUSTED 态下调用 create_schedule 强制升级为人工审批，绝不静默落库！
+                assert await worker_inj.run_once() == (run_inj.id, RunStatus.WAITING_APPROVAL)
+                assert await store.list_schedules(kind=ScheduleKind.CRON_TASK) == []
+
+                # 第二道防线（纵深防御）：即便人工批准创建该定时任务，其 creator_trust 仍强制继承 UNTRUSTED。
+                sched_apprs = await store.list_approvals(run_id=run_inj.id)
+                assert len(sched_apprs) == 1
+                assert sched_apprs[0].tool_name == "create_schedule"
+                assert await store.decide_approval(sched_apprs[0].id, approve=True) is not None
                 assert await worker_inj.run_once() == (run_inj.id, RunStatus.SUCCEEDED)
 
                 # 调度项必须被强制打标 creator_trust = UNTRUSTED！

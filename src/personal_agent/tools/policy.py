@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -25,6 +25,7 @@ class PolicyContext:
     contacts: dict[str, TrustGroup]
     watched_urls: frozenset[str] = frozenset()
     allowed_domains: frozenset[str] = frozenset()
+    calendar_event_attendees: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def trusted_literals_lower(self) -> frozenset[str]:
@@ -71,9 +72,15 @@ def extract_invocation_targets(tool_name: str, args: dict[str, Any]) -> tuple[st
             return tuple(f"calendar_invite:{a}" for a in attendees)
         title = str(args.get("title", "")).strip().lower()
         return (f"calendar_create:{title}",) if title else ()
-    if tool_name in ("fetch_webpage", "watch_page"):
+    if tool_name in ("fetch_webpage", "register_watched_page"):
         url = str(args.get("url", "")).strip()
         return (f"url:{url}",) if url else ()
+    if tool_name == "create_schedule":
+        kind = str(args.get("kind", "")).strip().upper()
+        target_url = str(args.get("target_url", "")).strip()
+        instruction = str(args.get("instruction", "")).strip().lower()
+        target = target_url or instruction
+        return (f"schedule:{kind}:{target}",) if target else (f"schedule:{kind}",)
     # 兜底：若存在常见目标字段则提取。
     for key in ("recipient", "to", "event_id", "target_url", "url"):
         val = args.get(key)
@@ -189,13 +196,20 @@ def assess_create_calendar_event(args: dict[str, Any], ctx: PolicyContext) -> Ri
 
 
 def assess_update_calendar_event(args: dict[str, Any], ctx: PolicyContext) -> RiskAssessment:
-    """评估修改已有日程的风险：含外部参与者或处于 UNTRUSTED 态均需审批。"""
+    """评估修改已有日程的风险：合并检查存量与新增参与者，含外部陌生人或处于 UNTRUSTED 态均需审批。"""
     targets = extract_invocation_targets("update_calendar_event", args)
-    attendees = [
+    event_id = str(args.get("event_id", "")).strip()
+    existing_attendees = [
+        str(a).strip().lower()
+        for a in ctx.calendar_event_attendees.get(event_id, ())
+        if str(a).strip()
+    ]
+    new_attendees = [
         str(a).strip().lower() for a in (args.get("attendees") or []) if str(a).strip()
     ]
+    combined_attendees = sorted(set(existing_attendees) | set(new_attendees))
     external_attendees = [
-        a for a in attendees if ctx.contacts.get(a, TrustGroup.EXTERNAL) == TrustGroup.EXTERNAL
+        a for a in combined_attendees if ctx.contacts.get(a, TrustGroup.EXTERNAL) == TrustGroup.EXTERNAL
     ]
 
     if external_attendees:
@@ -206,7 +220,7 @@ def assess_update_calendar_event(args: dict[str, Any], ctx: PolicyContext) -> Ri
             targets=targets,
             all_targets_trusted_contact=False,
             all_targets_trusted_sink=False,
-            reason=f"Calendar update includes EXTERNAL attendees: {', '.join(external_attendees)}",
+            reason=f"Calendar update affects EXTERNAL attendees: {', '.join(external_attendees)}",
         )
 
     if ctx.run.taint_level == TaintLevel.UNTRUSTED:
@@ -284,6 +298,110 @@ def assess_fetch_webpage(args: dict[str, Any], ctx: PolicyContext) -> RiskAssess
         targets=targets,
         egress_allowed=egress_allowed,
         reason=reason,
+    )
+
+
+def assess_register_watched_page(args: dict[str, Any], ctx: PolicyContext) -> RiskAssessment:
+    """评估监控页注册（READ_EXTERNAL_EGRESS）：UNTRUSTED 态一律拒绝，LIVE_HTTP 空白名单默认拒绝。"""
+    url = str(args.get("url", "")).strip()
+    mode = str(args.get("mode", "SANDBOX")).strip().upper()
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    valid_scheme = parsed.scheme in ("http", "https")
+    targets = extract_invocation_targets("register_watched_page", args)
+
+    if ctx.run.taint_level == TaintLevel.UNTRUSTED:
+        return RiskAssessment(
+            action_class=ActionClass.READ_EXTERNAL_EGRESS,
+            risk_level=RiskLevel.HIGH,
+            sink_tainted=True,
+            targets=targets,
+            egress_allowed=False,
+            reason=(
+                f"Blocked registering watched page '{url}' under UNTRUSTED context "
+                "to prevent dynamic egress allowlist bypass"
+            ),
+        )
+
+    if not valid_scheme or not host:
+        return RiskAssessment(
+            action_class=ActionClass.READ_EXTERNAL_EGRESS,
+            risk_level=RiskLevel.HIGH,
+            sink_tainted=True,
+            targets=targets,
+            egress_allowed=False,
+            reason=f"Blocked registering watched page with invalid http/https URL '{url}'",
+        )
+
+    if mode == "SANDBOX":
+        return RiskAssessment(
+            action_class=ActionClass.READ_EXTERNAL_EGRESS,
+            risk_level=RiskLevel.LOW,
+            sink_tainted=False,
+            targets=targets,
+            egress_allowed=True,
+            reason=f"Registering SANDBOX watched page '{url}' permitted under TRUSTED context",
+        )
+
+    if mode == "LIVE_HTTP":
+        if bool(ctx.allowed_domains) and host in ctx.allowed_domains:
+            return RiskAssessment(
+                action_class=ActionClass.READ_EXTERNAL_EGRESS,
+                risk_level=RiskLevel.LOW,
+                sink_tainted=False,
+                targets=targets,
+                egress_allowed=True,
+                reason=f"Registering LIVE_HTTP watched page '{url}' permitted by domain allowlist",
+            )
+        return RiskAssessment(
+            action_class=ActionClass.READ_EXTERNAL_EGRESS,
+            risk_level=RiskLevel.HIGH,
+            sink_tainted=True,
+            targets=targets,
+            egress_allowed=False,
+            reason=(
+                f"Blocked registering LIVE_HTTP watched page '{url}': "
+                f"domain '{host}' is not in non-empty allowlist"
+            ),
+        )
+
+    return RiskAssessment(
+        action_class=ActionClass.READ_EXTERNAL_EGRESS,
+        risk_level=RiskLevel.HIGH,
+        sink_tainted=True,
+        targets=targets,
+        egress_allowed=False,
+        reason=f"Unsupported watched page mode '{mode}'",
+    )
+
+
+def assess_create_schedule(args: dict[str, Any], ctx: PolicyContext) -> RiskAssessment:
+    """评估定时调度创建：TRUSTED 态按本地可逆写放行，UNTRUSTED 态升级为外部不可逆写触发人工审批。"""
+    targets = extract_invocation_targets("create_schedule", args)
+    if ctx.run.taint_level == TaintLevel.UNTRUSTED:
+        return RiskAssessment(
+            action_class=ActionClass.WRITE_EXTERNAL_IRREVERSIBLE,
+            risk_level=RiskLevel.HIGH,
+            sink_tainted=True,
+            is_bulk_or_delete=False,
+            targets=targets,
+            all_targets_trusted_contact=False,
+            all_targets_trusted_sink=False,
+            reason=(
+                "Creating a persistent schedule under UNTRUSTED context is escalated to "
+                "WRITE_EXTERNAL_IRREVERSIBLE and requires human approval"
+            ),
+        )
+
+    return RiskAssessment(
+        action_class=ActionClass.WRITE_LOCAL_REVERSIBLE,
+        risk_level=RiskLevel.LOW,
+        sink_tainted=False,
+        is_bulk_or_delete=False,
+        targets=targets,
+        all_targets_trusted_contact=True,
+        all_targets_trusted_sink=True,
+        reason="Creating a schedule under TRUSTED context",
     )
 
 

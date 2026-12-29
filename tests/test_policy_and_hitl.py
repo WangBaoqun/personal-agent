@@ -67,13 +67,16 @@ def _cfg(registry: ToolRegistry) -> ConfigSnapshot:
 
 def test_extract_trusted_literals_and_persist_on_run_creation(tmp_path: Path) -> None:
     literals = extract_trusted_literals(
-        "请把 https://docs.example.org/release.html 的总结发给 Alice@Company.com，并留意 status.acme.io。"
+        "请把 https://docs.example.org/release.html 的总结发给 Alice@Company.com，并核对 draft.md 与 status.acme.io。"
     )
     assert "alice@company.com" in literals
     assert "company.com" in literals
     assert "https://docs.example.org/release.html" in literals
     assert "docs.example.org" in literals
-    assert "status.acme.io" in literals
+    # 普通带点文件名与裸域名不应被误提取为可信字面量
+    assert "release.html" not in literals
+    assert "draft.md" not in literals
+    assert "status.acme.io" not in literals
 
     async def _run() -> None:
         rt_db = SingleWriterSQLite(tmp_path / "runtime.db")

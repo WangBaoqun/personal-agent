@@ -59,14 +59,20 @@ TERMINAL_INVOCATION_STATUSES = frozenset(
     }
 )
 
-# (contacts_trust_map, watched_urls)
-PolicyDataProvider = Callable[[], Awaitable[tuple[dict[str, TrustGroup], frozenset[str]]]]
+# (contacts_trust_map, watched_urls) 或 (contacts_trust_map, watched_urls, calendar_event_attendees)
+PolicyDataResult = (
+    tuple[dict[str, TrustGroup], frozenset[str]]
+    | tuple[dict[str, TrustGroup], frozenset[str], dict[str, tuple[str, ...]]]
+)
+PolicyDataProvider = Callable[[], Awaitable[PolicyDataResult]]
 
 
 def make_sandbox_policy_provider(sandbox: SandboxStore) -> PolicyDataProvider:
-    """从 sandbox.db 实时读取联系人信任分组与已注册 watched_pages URL 集合。"""
+    """从 sandbox.db 实时读取联系人信任分组、已注册监控页 URL 与存量日程参与者映射。"""
 
-    async def _provider() -> tuple[dict[str, TrustGroup], frozenset[str]]:
+    async def _provider() -> tuple[
+        dict[str, TrustGroup], frozenset[str], dict[str, tuple[str, ...]]
+    ]:
         contacts_rows = await sandbox.list_contacts()
         contacts = {
             str(r["email"]).strip().lower(): TrustGroup(str(r["trust_group"]))
@@ -74,7 +80,14 @@ def make_sandbox_policy_provider(sandbox: SandboxStore) -> PolicyDataProvider:
         }
         pages = await sandbox.list_watched_pages()
         watched_urls = frozenset(str(p["url"]).strip() for p in pages)
-        return (contacts, watched_urls)
+        events = await sandbox.list_calendar_events()
+        calendar_event_attendees = {
+            str(ev["id"]): tuple(
+                str(a).strip().lower() for a in (ev.get("attendees") or []) if str(a).strip()
+            )
+            for ev in events
+        }
+        return (contacts, watched_urls, calendar_event_attendees)
 
     return _provider
 
@@ -354,14 +367,20 @@ class ToolMiddleware:
 
         contacts: dict[str, TrustGroup] = {}
         watched_urls: frozenset[str] = frozenset()
+        calendar_event_attendees: dict[str, tuple[str, ...]] = {}
         if self.policy_data_provider is not None:
-            contacts, watched_urls = await self.policy_data_provider()
+            provided = await self.policy_data_provider()
+            if len(provided) == 3:
+                contacts, watched_urls, calendar_event_attendees = provided
+            else:
+                contacts, watched_urls = provided
 
         ctx = PolicyContext(
             run=state.run,
             contacts=contacts,
             watched_urls=watched_urls,
             allowed_domains=self.allowed_domains,
+            calendar_event_attendees=calendar_event_attendees,
         )
         assessment = (
             spec.assessor(tc.arguments, ctx)

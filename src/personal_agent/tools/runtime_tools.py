@@ -15,6 +15,7 @@ from personal_agent.db.models import (
     TaintLevel,
 )
 from personal_agent.db.runtime_store import RuntimeStore
+from personal_agent.tools.policy import assess_create_schedule
 from personal_agent.tools.registry import (
     CURRENT_RUN_CONTEXT,
     ReconcileMode,
@@ -214,6 +215,7 @@ def register_runtime_tools(
             risk_level=RiskLevel.LOW,
             reconcile_mode=ReconcileMode.NONE,
             handler=_create_schedule,
+            assessor=assess_create_schedule,
         )
     )
     registry.register(

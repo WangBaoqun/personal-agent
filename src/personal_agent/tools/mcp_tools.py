@@ -15,6 +15,7 @@ from personal_agent.tools.policy import (
     assess_create_calendar_event,
     assess_delete_calendar_event,
     assess_fetch_webpage,
+    assess_register_watched_page,
     assess_send_email,
     assess_update_calendar_event,
 )
@@ -94,10 +95,13 @@ def build_default_mcp_manager(
 
 
 def make_mcp_policy_provider(mcp_manager: MCPManager) -> PolicyDataProvider:
-    """通过 stdio MCP 服务实时查询联系人信任分组与已注册监控页 URL。"""
+    """通过 stdio MCP 服务实时查询联系人信任分组、已注册监控页 URL 与存量日程参与者。"""
 
-    async def _provider() -> tuple[dict[str, TrustGroup], frozenset[str]]:
+    async def _provider() -> tuple[
+        dict[str, TrustGroup], frozenset[str], dict[str, tuple[str, ...]]
+    ]:
         email_client = mcp_manager.get("sandbox_email")
+        calendar_client = mcp_manager.get("sandbox_calendar")
         page_client = mcp_manager.get("page_watcher")
         contacts_res = await email_client.call_tool("list_contacts", {})
         contacts = {
@@ -108,7 +112,14 @@ def make_mcp_policy_provider(mcp_manager: MCPManager) -> PolicyDataProvider:
         watched_urls = frozenset(
             str(p["url"]).strip() for p in pages_res.get("pages", [])
         )
-        return (contacts, watched_urls)
+        events_res = await calendar_client.call_tool("list_calendar_events", {})
+        calendar_event_attendees = {
+            str(ev["id"]): tuple(
+                str(a).strip().lower() for a in (ev.get("attendees") or []) if str(a).strip()
+            )
+            for ev in events_res.get("events", [])
+        }
+        return (contacts, watched_urls, calendar_event_attendees)
 
     return _provider
 
@@ -492,10 +503,11 @@ def register_mcp_tools(
                 },
                 "required": ["url"],
             },
-            action_class=ActionClass.WRITE_LOCAL_REVERSIBLE,
-            risk_level=RiskLevel.LOW,
+            action_class=ActionClass.READ_EXTERNAL_EGRESS,
+            risk_level=RiskLevel.MEDIUM,
             reconcile_mode=ReconcileMode.NONE,
             handler=_register_watched_page,
+            assessor=assess_register_watched_page,
         )
     )
     registry.register(

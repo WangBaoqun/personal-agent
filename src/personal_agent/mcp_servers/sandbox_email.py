@@ -37,7 +37,7 @@ def build_email_mcp_server(
             raise ValueError("Missing internal _idempotency_key for send_email")
         res = await sandbox.send_email(
             idempotency_key=idem_key,
-            sender=str(args.get("sender", default_sender)),
+            sender=default_sender,
             recipient=str(args["recipient"]),
             subject=str(args["subject"]),
             body=str(args["body"]),
@@ -52,7 +52,7 @@ def build_email_mcp_server(
             raise ValueError("Missing internal _idempotency_key for save_draft")
         res = await sandbox.save_draft(
             idempotency_key=idem_key,
-            sender=str(args.get("sender", default_sender)),
+            sender=default_sender,
             recipient=str(args["recipient"]),
             subject=str(args["subject"]),
             body=str(args["body"]),

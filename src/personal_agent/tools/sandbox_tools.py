@@ -62,7 +62,7 @@ def register_sandbox_tools(
     async def _send_email(args: dict[str, Any], idem_key: str) -> ToolExecutionResult:
         res = await sandbox.send_email(
             idempotency_key=idem_key,
-            sender=args.get("sender", default_sender),
+            sender=default_sender,
             recipient=str(args["recipient"]),
             subject=str(args["subject"]),
             body=str(args["body"]),
